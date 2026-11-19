@@ -18,7 +18,7 @@ internal static class CourseVideoRunner
         string logDirectory = null;
         try
         {
-            if (args.Length < 2)
+            if (args.Length == 0)
                 throw new ArgumentException("用法: course_msaa.exe <课程项目目录> <起始章节> [--check] [--max-sections N] [--timeout-minutes N]");
             bool check = false;
             int maxSections = 0;
@@ -42,21 +42,38 @@ internal static class CourseVideoRunner
             string root = Path.GetFullPath(args[0]);
             var json = new JavaScriptSerializer();
             var playlist = json.Deserialize<string[][]>(File.ReadAllText(Path.Combine(root, "labor_video_playlist.json"), Encoding.UTF8));
-            int start = Array.FindIndex(playlist, lesson => lesson[0] == args[1]);
-            if (start < 0) throw new ArgumentException("未配置起始章节 " + args[1]);
+            bool interactive = args.Length == 1;
+            string chapter;
+            if (interactive)
+            {
+                Console.WriteLine("《劳动理论教育》视频续播。请先在学习通打开以下任一章节的视频页。");
+                foreach (var lesson in playlist) Console.WriteLine("  {0}  {1}", lesson[0], lesson[1]);
+                Console.Write("输入当前章节号（例如 4.4），或按回车退出：");
+                chapter = (Console.ReadLine() ?? "").Trim();
+                if (chapter.Length == 0) return 0;
+            }
+            else chapter = args[1];
+            int start = Array.FindIndex(playlist, lesson => lesson[0] == chapter);
+            if (start < 0) throw new ArgumentException("未配置起始章节 " + chapter);
             IntPtr window = StudyMsaa.FindStudyWindow();
             var clock = Stopwatch.StartNew();
 
-            if (check)
+            if (check || interactive)
             {
                 string title = playlist[start][1];
                 string next = start + 1 < playlist.Length ? playlist[start + 1][1] : "";
                 var page = WaitForTitle(window, title, next, clock);
-                Console.WriteLine(json.Serialize(new {
-                    chapter = args[1], title, foreground = StudyMsaa.IsForeground(window),
-                    done = page.Done, playing = page.Playing, playControls = page.Play.Length, nextControls = page.Next.Length
-                }));
-                return 0;
+                if (check)
+                {
+                    Console.WriteLine(json.Serialize(new {
+                        chapter, title, foreground = StudyMsaa.IsForeground(window),
+                        done = page.Done, playing = page.Playing, playControls = page.Play.Length, nextControls = page.Next.Length
+                    }));
+                    return 0;
+                }
+                Console.WriteLine("已核对当前章节 {0}《{1}》。按回车开始，然后切回学习通。", chapter, title);
+                Console.WriteLine("输入其他内容退出。续播期间可在本窗口按 Ctrl+C 停止。");
+                if (Console.ReadLine() != "") return 0;
             }
 
             bool created;
