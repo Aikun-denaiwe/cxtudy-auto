@@ -9,7 +9,7 @@ if not exist "%compiler%" (
 )
 set "buildDir=%TEMP%\cxtudy-auto-%RANDOM%-%RANDOM%"
 mkdir "%buildDir%" || goto failed
-"%compiler%" /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:%buildDir%\course_msaa.exe" course_msaa.cs course_msaa_runner.cs
+"%compiler%" /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:%buildDir%\course_msaa.exe" course_msaa.cs course_catalog.cs course_msaa_runner.cs
 if errorlevel 1 (
     echo 编译失败。请确认已完整解压 ZIP，然后重试。
     set "result=1"

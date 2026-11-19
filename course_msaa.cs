@@ -15,7 +15,7 @@ public static class StudyMsaa
     private const uint ClientObject = 0xfffffffc;
     private const int Unavailable = 0x1;
     private const int Invisible = 0x8000;
-    private const int NodeLimit = 2500;
+    private const int NodeLimit = 40000;
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -58,14 +58,18 @@ public static class StudyMsaa
     {
         public readonly string Name;
         public readonly int Role;
+        public readonly int Depth;
+        public readonly string DocumentUrl;
         public readonly string Action;
         private readonly IAccessible element;
         private readonly object child;
 
-        internal Control(string name, int role, string action, IAccessible element, object child)
+        internal Control(string name, int role, string action, IAccessible element, object child, int depth, string documentUrl)
         {
             Name = name;
             Role = role;
+            Depth = depth;
+            DocumentUrl = documentUrl;
             Action = action;
             this.element = element;
             this.child = child;
@@ -112,7 +116,7 @@ public static class StudyMsaa
         return windows[0];
     }
 
-    private static List<Control> ReadVideo(IntPtr window, string[] names)
+    public static List<Control> ReadVideo(IntPtr window, string[] names)
     {
         var controls = Read(window, names);
         if (controls.Any(c => c.Name == "章节详情")) return controls;
@@ -139,21 +143,21 @@ public static class StudyMsaa
         Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(window, ClientObject, ref interfaceId, out root));
         if (root == null) throw new InvalidOperationException("Course accessibility tree is unavailable.");
 
-        var targets = new HashSet<string>(names, StringComparer.Ordinal);
+        var targets = names == null ? null : new HashSet<string>(names, StringComparer.Ordinal);
         var result = new List<Control>();
         int visited = 0;
-        ReadNode(root, 0, targets, result, ref visited);
+        ReadNode(root, 0, targets, result, ref visited, 0);
         return result;
     }
 
     private static void ReadNode(IAccessible element, int child, HashSet<string> names,
-        List<Control> result, ref int visited)
+        List<Control> result, ref int visited, int depth)
     {
         if (++visited > NodeLimit) throw new InvalidOperationException("Course accessibility tree exceeded its size limit.");
         try
         {
             string name = (element.get_accName(child) ?? "").Trim();
-            if (names.Contains(name))
+            if (names == null || names.Contains(name))
             {
                 object state = element.get_accState(child);
                 object role = element.get_accRole(child);
@@ -162,7 +166,13 @@ public static class StudyMsaa
                     string action;
                     try { action = element.get_accDefaultAction(child) ?? ""; }
                     catch (COMException) { action = ""; }
-                    result.Add(new Control(name, (int)role, action, element, child));
+                    string documentUrl = null;
+                    if (names == null && (int)role == 0xf)
+                    {
+                        try { documentUrl = element.get_accValue(child); }
+                        catch (COMException) { }
+                    }
+                    result.Add(new Control(name, (int)role, action, element, child, depth, documentUrl));
                 }
             }
         }
@@ -182,9 +192,9 @@ public static class StudyMsaa
         for (int i = 0; i < taken; i++)
         {
             var nested = children[i] as IAccessible;
-            if (nested != null) ReadNode(nested, 0, names, result, ref visited);
+            if (nested != null) ReadNode(nested, 0, names, result, ref visited, depth + 1);
             else if (children[i] is int && (int)children[i] > 0)
-                ReadNode(element, (int)children[i], names, result, ref visited);
+                ReadNode(element, (int)children[i], names, result, ref visited, depth + 1);
         }
     }
 
