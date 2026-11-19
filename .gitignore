@@ -1,0 +1,13 @@
+.env
+.env.*
+.tmp/
+.ocr-vendor/
+logs/
+debug/
+build/
+__pycache__/
+*.pyc
+*.exe
+node_modules/
+quizzes.json
+questions.json
