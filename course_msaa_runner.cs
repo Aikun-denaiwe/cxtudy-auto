@@ -19,7 +19,7 @@ internal static class CourseVideoRunner
         try
         {
             if (args.Length == 0)
-                throw new ArgumentException("用法: course_msaa.exe <课程项目目录> <--all 或旧清单章节号> [--check] [--max-sections N] [--timeout-minutes N]");
+                throw new ArgumentException("用法: course_msaa.exe <课程项目目录> <--background、--all 或旧清单章节号> [--check] [--max-sections N] [--timeout-minutes N]");
             bool check = false;
             int maxSections = 0;
             int timeoutMinutes = 45;
@@ -42,14 +42,16 @@ internal static class CourseVideoRunner
             string root = Path.GetFullPath(args[0]);
             var json = new JavaScriptSerializer();
             bool interactive = args.Length == 1;
-            bool whole = !interactive && args[1] == "--all";
+            bool background = !interactive && args[1] == "--background";
+            bool whole = background || (!interactive && args[1] == "--all");
             string legacyChapter = null;
             if (interactive)
             {
-                Console.WriteLine("输入 A 扫描当前课程，按目录播放全部视频；输入 L 查看劳动教育旧清单，也可直接输入旧清单章节号。");
+                Console.WriteLine("B 后台连续播放；A 前台连续播放；L 查看劳动教育旧清单。也可直接输入旧清单章节号。");
                 string mode = (Console.ReadLine() ?? "").Trim();
                 if (mode.Length == 0) return 0;
-                whole = mode.Equals("A", StringComparison.OrdinalIgnoreCase);
+                background = mode.Equals("B", StringComparison.OrdinalIgnoreCase);
+                whole = background || mode.Equals("A", StringComparison.OrdinalIgnoreCase);
                 if (!whole && !mode.Equals("L", StringComparison.OrdinalIgnoreCase)) legacyChapter = mode;
             }
             if (whole)
@@ -60,13 +62,15 @@ internal static class CourseVideoRunner
                 Console.WriteLine("已读取 {0} 节，当前章节《{1}》。", initial.Lessons.Count, initial.Title);
                 if (check)
                 {
+                    if (background) Console.WriteLine(initial.RequiresForeground ? "当前页显示前台观看要求。" : "当前页未读到前台观看提示。");
                     Console.WriteLine("当前内容标签：{0}；已识别播放器：{1}。", initial.LoadedTab < 0 ? "尚未加载" :
                         initial.Tabs[initial.LoadedTab].Name, initial.Players.Count);
                     return 0;
                 }
                 if (interactive)
                 {
-                    Console.WriteLine("请核对目录是否完整。按回车从第一节开始并切回学习通，输入其他内容退出。");
+                    Console.WriteLine(background ? "请核对目录。按回车从第一节开始后台续播，遇到前台观看要求时会等待。输入其他内容退出。" :
+                        "请核对目录是否完整。按回车从第一节开始并切回学习通，输入其他内容退出。");
                     if (Console.ReadLine() != "") return 0;
                 }
                 bool first;
@@ -75,7 +79,7 @@ internal static class CourseVideoRunner
                     if (!first) throw new InvalidOperationException("已存在一个无障碍续播进程。");
                     logDirectory = Path.Combine(root, "logs");
                     Directory.CreateDirectory(logDirectory);
-                    RunCourse(target, initial, maxSections, TimeSpan.FromMinutes(timeoutMinutes), logDirectory);
+                    RunCourse(target, initial, maxSections, TimeSpan.FromMinutes(timeoutMinutes), logDirectory, background);
                 }
                 return 0;
             }
@@ -135,7 +139,7 @@ internal static class CourseVideoRunner
     private static CourseCatalog Snapshot(IntPtr window, string course)
     {
         var page = CourseCatalog.Parse(StudyMsaa.ReadVideo(window, null));
-        if (page.Course != course) throw new InvalidOperationException("当前课程已切换，本次续播结束。");
+        if (page.Course != course) throw new OperationCanceledException("当前课程已切换，本次续播结束。");
         return page;
     }
 
@@ -157,7 +161,57 @@ internal static class CourseVideoRunner
         throw new TimeoutException("等待目标章节或内容标签加载超时，请检查客户端。");
     }
 
-    private static void RunCourse(IntPtr window, CourseCatalog initial, int limit, TimeSpan timeout, string log)
+    private static void ReturnToCourse(IntPtr window, Stopwatch clock, string log)
+    {
+        if (StudyMsaa.IsForeground(window)) return;
+        Log(log, "请切回学习通，程序会从当前步骤继续。");
+        clock.Stop();
+        try
+        {
+            while (!StudyMsaa.IsForeground(window))
+            {
+                if (!StudyMsaa.WindowExists(window)) throw new InvalidOperationException("学习通窗口已关闭，请重新启动续播。");
+                Thread.Sleep(1000);
+            }
+        }
+        finally { clock.Start(); }
+    }
+
+    private static CourseCatalog ReadCourse(IntPtr window, string course, bool background, Stopwatch clock, string log)
+    {
+        try { return Snapshot(window, course); }
+        catch (Exception ex)
+        {
+            if (!background || StudyMsaa.IsForeground(window) ||
+                !(ex is InvalidOperationException || ex is System.Runtime.InteropServices.COMException)) throw;
+            ReturnToCourse(window, clock, log);
+            return Snapshot(window, course);
+        }
+    }
+
+    private static CourseCatalog Navigate(IntPtr window, CourseCatalog source, bool background, Stopwatch clock, string log,
+        Func<CourseCatalog, StudyMsaa.Control> target, Func<CourseCatalog, bool> arrived)
+    {
+        bool inBackground = background && !StudyMsaa.IsForeground(window);
+        try
+        {
+            if (target(source).Invoke(window, inBackground)) return AwaitPage(window, source.Course, arrived);
+        }
+        catch (Exception ex)
+        {
+            if (!inBackground || !(ex is TimeoutException || ex is System.Runtime.InteropServices.COMException)) throw;
+        }
+        if (!background) throw new InvalidOperationException("切换页面前窗口失焦，请重新启动。");
+        ReturnToCourse(window, clock, log);
+        var page = Snapshot(window, source.Course);
+        if (arrived(page)) return page;
+        if (page.Chapter != source.Chapter || !source.Tabs.Select(x => x.Name).SequenceEqual(page.Tabs.Select(x => x.Name)))
+            throw new InvalidOperationException("当前页面已变化，请重新扫描目录。");
+        if (!target(page).Invoke(window)) throw new InvalidOperationException("请在前台核对学习通目录。");
+        return AwaitPage(window, source.Course, arrived);
+    }
+
+    private static void RunCourse(IntPtr window, CourseCatalog initial, int limit, TimeSpan timeout, string log, bool background)
     {
         var clock = Stopwatch.StartNew();
         var lessons = initial.Lessons.Take(limit == 0 ? initial.Lessons.Count : limit).ToList();
@@ -165,8 +219,8 @@ internal static class CourseVideoRunner
         foreach (var lesson in lessons)
         {
             var deadline = clock.Elapsed + timeout;
-            WaitForForeground(window, clock, deadline, log);
-            var page = Snapshot(window, initial.Course);
+            if (!background) WaitForForeground(window, clock, deadline, log);
+            var page = ReadCourse(window, initial.Course, background, clock, log);
             var row = page.Lessons.SingleOrDefault(x => x.Number == lesson.Number && x.Title == lesson.Title);
             if (row == null) throw new InvalidOperationException("目录已变化，未找到 " + lesson.Number + " " + lesson.Title);
             if (page.Title == lesson.Title && page.Lessons.Count(x => x.Title == lesson.Title) > 1)
@@ -175,15 +229,16 @@ internal static class CourseVideoRunner
                 var anchor = page.Lessons.FirstOrDefault(x => x.Title != lesson.Title);
                 if (anchor == null) throw new InvalidOperationException("目录中所有章节同名，无法核对切章。");
                 string previous = page.Chapter;
-                if (!anchor.Link.Invoke(window)) throw new InvalidOperationException("切章前窗口失焦，请重新启动。");
-                page = AwaitPage(window, initial.Course, p => p.Title == anchor.Title && p.Chapter != previous);
-                row = page.Lessons.Single(x => x.Number == lesson.Number && x.Title == lesson.Title);
+                page = Navigate(window, page, background, clock, log,
+                    p => p.Lessons.Single(x => x.Number == anchor.Number && x.Title == anchor.Title).Link,
+                    p => p.Title == anchor.Title && p.Chapter != previous);
             }
             if (page.Title != lesson.Title)
             {
                 string previous = page.Chapter;
-                if (!row.Link.Invoke(window)) throw new InvalidOperationException("切章前窗口失焦，请重新启动。");
-                page = AwaitPage(window, initial.Course, p => p.Title == lesson.Title && p.Chapter != previous);
+                page = Navigate(window, page, background, clock, log,
+                    p => p.Lessons.Single(x => x.Number == lesson.Number && x.Title == lesson.Title).Link,
+                    p => p.Title == lesson.Title && p.Chapter != previous);
             }
             string chapter = page.Chapter;
             var tabs = page.Tabs.Select(c => c.Name).ToArray();
@@ -192,13 +247,13 @@ internal static class CourseVideoRunner
                 string name = tabs[tab];
                 if (!name.Contains("视频") && System.Text.RegularExpressions.Regex.IsMatch(name, "^(章节|单元|课后|随堂|课程)?(测验|测评|作业|考试|测试)$")) continue;
                 string label = lesson.Number + " " + lesson.Title + " / " + name;
-                WaitForForeground(window, clock, deadline, log);
-                page = Snapshot(window, initial.Course);
+                if (!background) WaitForForeground(window, clock, deadline, log);
+                page = ReadCourse(window, initial.Course, background, clock, log);
                 if (page.Chapter != chapter || !tabs.SequenceEqual(page.Tabs.Select(c => c.Name)))
                     throw new InvalidOperationException("客户端章节或标签已变化：" + label);
-                if (page.LoadedTab != tab && !page.Tabs[tab].Invoke(window))
-                    throw new InvalidOperationException("切换标签前窗口失焦，请重新启动。");
-                page = AwaitPage(window, initial.Course, p => p.Chapter == chapter && p.LoadedTab == tab);
+                if (page.LoadedTab != tab)
+                    page = Navigate(window, page, background, clock, log, p => p.Tabs[tab],
+                        p => p.Chapter == chapter && p.LoadedTab == tab);
                 // Allow an embedded video iframe to populate after its card has loaded.
                 if (page.Players.Count == 0 && page.VideoFrames == 0 && !name.Contains("视频"))
                 {
@@ -211,23 +266,48 @@ internal static class CourseVideoRunner
                 if (page.Players.Count == 0) { Log(log, label + " 未检测到视频。"); continue; }
                 int playerCount = page.Players.Count;
                 int last = -1, attempts = 0;
+                bool triedBackground = false;
+                string lastTime = null;
+                TimeSpan lastAdvance = clock.Elapsed;
                 Log(log, label + " 检测到 " + playerCount + " 个播放器。");
                 while (page.PendingPlayer >= 0)
                 {
                     if (clock.Elapsed >= deadline) throw new TimeoutException(label + " 等待视频完成超时。");
-                    WaitForForeground(window, clock, deadline, log);
-                    page = Snapshot(window, initial.Course);
+                    if (!background) WaitForForeground(window, clock, deadline, log);
+                    page = ReadCourse(window, initial.Course, background, clock, log);
                     if (page.Chapter != chapter || page.LoadedTab != tab || page.Players.Count != playerCount)
                         throw new InvalidOperationException(label + " 页面或播放器数量已变化。");
                     if (page.PendingPlayer < 0) break;
                     var buttons = page.Players[page.PendingPlayer].Where(c => c.Role == StudyMsaa.Button).ToList();
+                    bool away = background && !StudyMsaa.IsForeground(window);
+                    if (last != page.PendingPlayer || !away)
+                    {
+                        triedBackground = false;
+                        lastTime = null;
+                        lastAdvance = clock.Elapsed;
+                    }
                     if (last != page.PendingPlayer) { attempts = 0; last = page.PendingPlayer; }
-                    if (buttons.Any(c => c.Name == "暂停")) attempts = 0;
+                    bool playing = buttons.Any(c => c.Name == "暂停");
+                    if (away)
+                    {
+                        var time = CourseCatalog.Position(page.Players[last]);
+                        if (time != lastTime) { lastTime = time; lastAdvance = clock.Elapsed; }
+                        if (page.RequiresForeground || (!playing && triedBackground) ||
+                            clock.Elapsed - lastAdvance > TimeSpan.FromSeconds(30))
+                        {
+                            Log(log, label + " 需要前台观看或后台播放未能继续。");
+                            ReturnToCourse(window, clock, log);
+                            continue;
+                        }
+                    }
+                    if (playing) attempts = 0;
                     else
                     {
-                        if (++attempts > 3) throw new InvalidOperationException(label + " 三次检查后仍未确认播放或完成。");
+                        if (!away && ++attempts > 3) throw new InvalidOperationException(label + " 三次检查后仍未确认播放或完成。");
                         var play = buttons.Where(c => c.Name == "播放" || c.Name == "播放视频").ToList();
-                        if (play.Count == 1) play[0].Invoke(window);
+                        if (away) triedBackground = true;
+                        try { if (play.Count == 1) play[0].Invoke(window, away); }
+                        catch (System.Runtime.InteropServices.COMException) { if (!away) throw; }
                     }
                     Thread.Sleep(TimeSpan.FromSeconds(PollSeconds));
                 }

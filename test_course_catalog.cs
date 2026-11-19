@@ -31,6 +31,13 @@ internal static class CourseCatalogTest
         Require(page.Lessons.Select(x => x.Number).SequenceEqual(new[] { "7.2.1", "8.1" }), "directory order");
         Require(page.Course == "5/8" && page.Chapter == "90" && page.LoadedTab == 0 && page.Tabs.Count == 2, "page identity");
         Require(page.Players.Count == 2 && page.PendingPlayer == 1, "separate sibling task markers");
+        Require(!page.RequiresForeground, "unrestricted card");
+        tree.Insert(15, Node(3, 41, "观看时不可离开或将页面最小化"));
+        Require(CourseCatalog.Parse(tree).RequiresForeground, "foreground viewing required");
+        tree.RemoveAt(15);
+        var clock = new List<StudyMsaa.Control> { Node(3, 41, "当前时间"), Node(3, 41, "0:14") };
+        Require(CourseCatalog.Position(clock) == "0:14", "player clock");
+        Require(CourseCatalog.Position(page.Players[0]) == null, "missing clock");
         tree[12] = Node(3, 34, "任务点已完成");
         Require(CourseCatalog.Parse(tree).PendingPlayer == -1, "all videos completed");
         tree[12] = Node(3, 20, "");

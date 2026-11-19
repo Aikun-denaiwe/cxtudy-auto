@@ -18,6 +18,7 @@ internal sealed class CourseCatalog
     internal string Course, Chapter, Title;
     internal int LoadedTab = -1;
     internal int PendingPlayer = -1;
+    internal bool RequiresForeground;
     internal int VideoFrames;
     private const int Document = 0xf, List = 0x21, Text = 0x29;
 
@@ -92,6 +93,9 @@ internal sealed class CourseCatalog
     private void ReadPlayers(List<StudyMsaa.Control> card)
     {
         VideoFrames = card.Count(c => Query(c, "/video/index.html") != null);
+        RequiresForeground = card.Any(c => c.Role == Text && (c.Name.Contains("不可离开") ||
+            c.Name.Contains("不可切屏") || c.Name.Contains("禁止切屏") || c.Name.Contains("不能离开") ||
+            c.Name.Contains("保持前台")));
         var roots = Enumerable.Range(0, card.Count).Where(i => card[i].Name == "视频播放器" && card[i].Role != Text).ToList();
         for (int p = 0; p < roots.Count; p++)
         {
@@ -115,6 +119,13 @@ internal sealed class CourseCatalog
             bool ended = marker == "任务点已完成" || (marker == null && Ended(player));
             if (!ended && PendingPlayer < 0) PendingPlayer = p;
         }
+    }
+
+    internal static string Position(List<StudyMsaa.Control> player)
+    {
+        var text = player.Where(c => c.Role == Text).Select(c => c.Name);
+        string value = text.SkipWhile(s => s != "当前时间").Skip(1).FirstOrDefault();
+        return value != null && Regex.IsMatch(value, @"^\d+(:\d{2}){1,2}$") ? value : null;
     }
 
     private static bool Ended(List<StudyMsaa.Control> player)

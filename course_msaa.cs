@@ -20,6 +20,9 @@ public static class StudyMsaa
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll", EntryPoint = "IsWindow")]
+    internal static extern bool WindowExists(IntPtr window);
+
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
 
     [DllImport("user32.dll")]
@@ -75,9 +78,9 @@ public static class StudyMsaa
             this.child = child;
         }
 
-        public bool Invoke(IntPtr window)
+        public bool Invoke(IntPtr window, bool allowBackground = false)
         {
-            if (!IsForeground(window)) return false;
+            if (!allowBackground && !IsForeground(window)) return false;
             element.accDoDefaultAction(child);
             return true;
         }
