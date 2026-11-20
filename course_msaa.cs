@@ -121,6 +121,19 @@ public static class StudyMsaa
 
     public static List<Control> ReadVideo(IntPtr window, string[] names)
     {
+        // A navigation can disconnect a Chromium accessibility object mid-read.
+        // Retry the whole snapshot so a partial tree never describes the new page.
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return ReadVideoOnce(window, names); }
+            catch (InvalidCastException) { if (attempt >= 3) throw; }
+            catch (COMException) { if (attempt >= 3) throw; }
+            System.Threading.Thread.Sleep(400);
+        }
+    }
+
+    private static List<Control> ReadVideoOnce(IntPtr window, string[] names)
+    {
         var controls = Read(window, names);
         if (controls.Any(c => c.Name == "章节详情")) return controls;
 
