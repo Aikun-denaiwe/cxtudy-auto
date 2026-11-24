@@ -1,0 +1,75 @@
+﻿param([switch]$DisableStartup)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+
+$project = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
+$installRoot = Join-Path $env:LOCALAPPDATA 'cxtudy-auto\desktop'
+$startupFolder = [Environment]::GetFolderPath('Startup')
+if (-not $startupFolder) { throw '找不到当前用户的 Windows 启动文件夹。' }
+$shortcutPath = Join-Path $startupFolder 'cxtudy-auto 桌面面板.lnk'
+$shell = New-Object -ComObject WScript.Shell
+
+if (Test-Path -LiteralPath $shortcutPath) {
+    $installedTarget = $shell.CreateShortcut($shortcutPath).TargetPath
+    if (-not $installedTarget -or -not $installedTarget.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw '启动文件夹里已有同名快捷方式，且目标不属于本项目。'
+    }
+}
+if ($DisableStartup) {
+    if (Test-Path -LiteralPath $shortcutPath) { Remove-Item -LiteralPath $shortcutPath }
+    Write-Host '已关闭登录时自动启动。可在系统托盘退出当前桌面面板。'
+    exit 0
+}
+
+$compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $compiler)) { throw '需要 64 位 Windows 的 .NET Framework 4.x 编译器。' }
+
+# The two executables in a build directory always come from the same sources.
+$sources = @('course_msaa.cs', 'course_catalog.cs', 'course_msaa_runner.cs', 'course_desktop.cs', 'lab_course.cs', 'lab_desktop.cs') |
+    ForEach-Object { Join-Path $project $_ }
+$hash = [Security.Cryptography.SHA256]::Create()
+try {
+    $fingerprints = $sources | ForEach-Object { [Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes($_))) }
+    $version = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::ASCII.GetBytes(($fingerprints -join '')))).Replace('-', '')
+}
+finally { $hash.Dispose() }
+$build = Join-Path $installRoot $version.Substring(0, 16)
+$panel = Join-Path $build 'cxtudy-desktop.exe'
+$runner = Join-Path $build 'course_msaa.exe'
+
+$setupLock = New-Object System.Threading.Mutex($false, 'Local\CxstudyDesktopSetup')
+$locked = $false
+try {
+    try { $locked = $setupLock.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw '桌面面板安装已在运行。' }
+
+    if (-not (Test-Path -LiteralPath $panel) -or -not (Test-Path -LiteralPath $runner)) {
+        $null = New-Item -Path $build -ItemType Directory -Force
+        & $compiler /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:$runner" $sources[0] $sources[1] $sources[2]
+        if ($LASTEXITCODE -ne 0) { throw '视频续播器编译失败。' }
+        & $compiler /nologo /target:winexe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$panel" $sources[0] $sources[1] $sources[3] $sources[4] $sources[5]
+        if ($LASTEXITCODE -ne 0) { throw '桌面面板编译失败。' }
+    }
+
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $panel
+    $shortcut.Arguments = '"' + $project + '"'
+    $shortcut.WorkingDirectory = $project
+    $shortcut.Description = '在学习通客户端或 Edge 实验室课程页显示 cxtudy-auto 桌面面板'
+    $shortcut.Save()
+
+    [Threading.Mutex]$instance = $null
+    $running = [Threading.Mutex]::TryOpenExisting('Local\CxstudyDesktopPanel', [ref]$instance)
+    if ($instance) { $instance.Dispose() }
+    if ($running) {
+        Write-Host '面板已在运行。更新版本可从托盘退出面板后重新运行此脚本。'
+    } else {
+        Start-Process -FilePath $panel -ArgumentList $shortcut.Arguments -WorkingDirectory $project -WindowStyle Hidden
+        Write-Host '已启动桌面面板并设为登录时启动。切到学习通客户端或 Edge 实验室课程详情页即可看到面板。'
+    }
+} finally {
+    if ($locked) { $setupLock.ReleaseMutex() }
+    $setupLock.Dispose()
+}

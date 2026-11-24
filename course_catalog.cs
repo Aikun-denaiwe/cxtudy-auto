@@ -19,7 +19,9 @@ internal sealed class CourseCatalog
     internal int LoadedTab = -1;
     internal int PendingPlayer = -1;
     internal bool RequiresForeground;
+    internal bool HasVideoQuestion;
     internal int VideoFrames;
+    internal string PageIdentity { get { return Course + "/" + Chapter; } }
     private const int Document = 0xf, List = 0x21, Text = 0x29;
 
     private static int End(IList<StudyMsaa.Control> nodes, int at)
@@ -90,12 +92,24 @@ internal sealed class CourseCatalog
         return page;
     }
 
+    internal int GetStartIndex(bool fromCurrent)
+    {
+        if (!fromCurrent) return 0;
+
+        int index = Lessons.FindIndex(lesson => lesson.Title == Title);
+        if (index < 0 || Lessons.FindIndex(index + 1, lesson => lesson.Title == Title) >= 0)
+            throw new InvalidOperationException("无法唯一核对当前章节。请核对课程目录，或使用从第一节开始的模式。");
+        return index;
+    }
+
     private void ReadPlayers(List<StudyMsaa.Control> card)
     {
         VideoFrames = card.Count(c => Query(c, "/video/index.html") != null);
         RequiresForeground = card.Any(c => c.Role == Text && (c.Name.Contains("不可离开") ||
             c.Name.Contains("不可切屏") || c.Name.Contains("禁止切屏") || c.Name.Contains("不能离开") ||
             c.Name.Contains("保持前台")));
+        HasVideoQuestion = card.Any(c => c.Role == StudyMsaa.Button && c.Name == "提交答案") ||
+            card.Any(c => c.Role == Text && (c.Name == "视频弹题" || c.Name == "随堂测验"));
         var roots = Enumerable.Range(0, card.Count).Where(i => card[i].Name == "视频播放器" && card[i].Role != Text).ToList();
         for (int p = 0; p < roots.Count; p++)
         {
@@ -123,8 +137,18 @@ internal sealed class CourseCatalog
 
     internal static string Position(List<StudyMsaa.Control> player)
     {
+        return ReadPlayerTime(player, "当前时间");
+    }
+
+    internal static string Duration(List<StudyMsaa.Control> player)
+    {
+        return ReadPlayerTime(player, "时长");
+    }
+
+    private static string ReadPlayerTime(List<StudyMsaa.Control> player, string label)
+    {
         var text = player.Where(c => c.Role == Text).Select(c => c.Name);
-        string value = text.SkipWhile(s => s != "当前时间").Skip(1).FirstOrDefault();
+        string value = text.SkipWhile(s => s != label).Skip(1).FirstOrDefault();
         return value != null && Regex.IsMatch(value, @"^\d+(:\d{2}){1,2}$") ? value : null;
     }
 
@@ -136,5 +160,42 @@ internal sealed class CourseCatalog
         return now >= 0 && duration > now && duration + 1 < text.Count &&
             Regex.IsMatch(text[now + 1], @"^\d+(:\d{2}){1,2}$") &&
             text[now + 1].Any(c => c >= '1' && c <= '9') && text[now + 1] == text[duration + 1];
+    }
+}
+
+internal sealed class ForegroundPlaybackWatch
+{
+    internal static readonly TimeSpan NoProgressTimeout = TimeSpan.FromSeconds(30);
+    internal enum Action { None, PauseToResume, Stop }
+
+    private string lastPosition;
+    private TimeSpan unchangedSince;
+    private bool sampling;
+    private bool attemptedRecovery;
+
+    internal Action Observe(string position, bool playing, TimeSpan elapsed)
+    {
+        if (!playing || position == null)
+        {
+            sampling = false;
+            return Action.None;
+        }
+        if (position != lastPosition)
+        {
+            lastPosition = position;
+            attemptedRecovery = false;
+            sampling = false;
+        }
+        if (!sampling)
+        {
+            unchangedSince = elapsed;
+            sampling = true;
+        }
+        if (elapsed - unchangedSince < NoProgressTimeout) return Action.None;
+        if (attemptedRecovery) return Action.Stop;
+
+        attemptedRecovery = true;
+        unchangedSince = elapsed;
+        return Action.PauseToResume;
     }
 }

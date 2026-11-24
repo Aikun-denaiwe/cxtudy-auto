@@ -11,6 +11,7 @@ public static class StudyMsaa
     public const int ListItem = 0x22;
     public const int Group = 0x14;
     public const int Button = 0x2b;
+    internal const string PlaybackMutexName = @"Local\CxstudyVideoMsaa";
 
     private const uint ClientObject = 0xfffffffc;
     private const int Unavailable = 0x1;
@@ -18,7 +19,10 @@ public static class StudyMsaa
     private const int NodeLimit = 40000;
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    internal static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll", EntryPoint = "IsWindow")]
     internal static extern bool WindowExists(IntPtr window);
@@ -84,6 +88,9 @@ public static class StudyMsaa
             element.accDoDefaultAction(child);
             return true;
         }
+
+        internal string Value { get { return element.get_accValue(child); } }
+        internal string Description { get { return element.get_accDescription(child); } }
     }
 
     public static bool IsForeground(IntPtr window)
@@ -92,6 +99,20 @@ public static class StudyMsaa
     }
 
     public static IntPtr FindStudyWindow()
+    {
+        var windows = FindStudyWindows();
+        if (windows.Count != 1)
+            throw new InvalidOperationException(String.Format("找到 {0} 个学习通客户端窗口，需要恰好一个。", windows.Count));
+        return windows[0];
+    }
+
+    internal static IntPtr TryFindStudyWindow()
+    {
+        var windows = FindStudyWindows();
+        return windows.Count == 1 ? windows[0] : IntPtr.Zero;
+    }
+
+    private static List<IntPtr> FindStudyWindows()
     {
         var windows = new List<IntPtr>();
         var text = new StringBuilder(32);
@@ -114,9 +135,7 @@ public static class StudyMsaa
             }
             return true;
         }, IntPtr.Zero);
-        if (windows.Count != 1)
-            throw new InvalidOperationException(String.Format("找到 {0} 个学习通客户端窗口，需要恰好一个。", windows.Count));
-        return windows[0];
+        return windows;
     }
 
     public static List<Control> ReadVideo(IntPtr window, string[] names)
@@ -137,19 +156,44 @@ public static class StudyMsaa
         var controls = Read(window, names);
         if (controls.Any(c => c.Name == "章节详情")) return controls;
 
-        var renderers = new List<IntPtr>();
-        var className = new StringBuilder(64);
-        EnumChildWindows(window, (child, data) => {
-            if (GetClassName(child, className, className.Capacity) > 0 &&
-                className.ToString() == "Chrome_RenderWidgetHostHWND") renderers.Add(child);
-            return true;
-        }, IntPtr.Zero);
-        foreach (var renderer in renderers)
+        foreach (var renderer in Renderers(window, false))
         {
             var candidate = Read(renderer, names);
             if (candidate.Any(c => c.Name == "章节详情")) return candidate;
         }
         return controls;
+    }
+
+    internal static List<IntPtr> Renderers(IntPtr window, bool visibleOnly)
+    {
+        var renderers = new List<IntPtr>();
+        var className = new StringBuilder(64);
+        EnumChildWindows(window, (child, data) => {
+            if (GetClassName(child, className, className.Capacity) > 0 &&
+                className.ToString() == "Chrome_RenderWidgetHostHWND" &&
+                (!visibleOnly || IsWindowVisible(child))) renderers.Add(child);
+            return true;
+        }, IntPtr.Zero);
+        return renderers;
+    }
+
+    internal static bool IsLabEdge(IntPtr window)
+    {
+        var text = new StringBuilder(256);
+        if (GetWindowText(window, text, text.Capacity) == 0 ||
+            !text.ToString().StartsWith("南京信息工程大学实验室安全准入与教育平台", StringComparison.Ordinal)) return false;
+        int pid;
+        GetWindowThreadProcessId(window, out pid);
+        var process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            int length = 1024;
+            var path = new StringBuilder(length);
+            return QueryFullProcessImageName(process, 0, path, ref length) &&
+                String.Equals(Path.GetFileName(path.ToString()), "msedge.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        finally { CloseHandle(process); }
     }
 
     public static List<Control> Read(IntPtr window, string[] names)

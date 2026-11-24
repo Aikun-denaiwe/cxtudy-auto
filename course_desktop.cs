@@ -1,0 +1,362 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal sealed class StudyDesktop : ApplicationContext
+{
+    internal const string InstanceMutexName = @"Local\CxstudyDesktopPanel";
+    private const string StudyHome = "https://i.chaoxing.com/base";
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr window, out NativeRect bounds);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
+    private sealed class CompanionWindow : Form
+    {
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
+
+    private sealed class CourseView
+    {
+        internal string Identity;
+        internal string Chapter;
+        internal string Notice;
+        internal string[] Lessons = new string[0];
+    }
+
+    private readonly string project;
+    private readonly string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "course_msaa.exe");
+    private readonly CompanionWindow window = new CompanionWindow();
+    private readonly LabDesktop lab = new LabDesktop();
+    private readonly Label chapter = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
+    private readonly Label status = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
+    private readonly Button start = new Button { AutoSize = true, Text = "从当前章续播", Enabled = false };
+    private readonly Button stop = new Button { AutoSize = true, Text = "停止续播", Enabled = false };
+    private readonly Button directory = new Button { AutoSize = true, Text = "课程目录", Enabled = false };
+    private readonly ListBox lessons = new ListBox { Dock = DockStyle.Fill, Visible = false, HorizontalScrollbar = true };
+    private readonly NotifyIcon tray;
+    private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 350 };
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+
+    private IntPtr target;
+    private TimeSpan nextDiscovery;
+    private TimeSpan nextSnapshot;
+    private Task<CourseView> reading;
+    private CourseView course;
+    private Process runner;
+    private volatile string runnerMessage;
+    private string message;
+    private bool dismissed;
+    private bool showDirectory;
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        if (args.Length != 1 || !Directory.Exists(args[0]))
+        {
+            MessageBox.Show("找不到 cxtudy-auto 项目目录，请从项目文件夹安装桌面面板。", "奶蛙桌面助手");
+            return;
+        }
+
+        bool created;
+        using (var instance = new Mutex(false, InstanceMutexName, out created))
+        {
+            if (!created) return;
+            SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var desktop = new StudyDesktop(Path.GetFullPath(args[0]))) Application.Run(desktop);
+        }
+    }
+
+    private StudyDesktop(string project)
+    {
+        this.project = project;
+        window.Text = "奶蛙桌面助手 · cxtudy-auto";
+        window.Font = new Font("Microsoft YaHei UI", 10F);
+        window.FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        window.StartPosition = FormStartPosition.Manual;
+        window.ClientSize = new Size(450, 185);
+        window.ShowInTaskbar = false;
+        window.TopMost = true;
+        window.BackColor = Color.White;
+        window.FormClosing += DismissWindow;
+
+        var actions = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var web = new Button { AutoSize = true, Text = "打开奶蛙网页" };
+        foreach (Button button in new[] { start, stop, directory, web }) button.Dock = DockStyle.Fill;
+        actions.Controls.Add(start, 0, 0);
+        actions.Controls.Add(stop, 1, 0);
+        actions.Controls.Add(directory, 0, 1);
+        actions.Controls.Add(web, 1, 1);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 4 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(chapter, 0, 0);
+        layout.Controls.Add(status, 0, 1);
+        layout.Controls.Add(actions, 0, 2);
+        layout.Controls.Add(lessons, 0, 3);
+        window.Controls.Add(layout);
+
+        start.Click += delegate { StartPlayback(); };
+        stop.Click += delegate { StopPlayback(); };
+        web.Click += delegate { OpenMilkFrog(); };
+        directory.Click += delegate
+        {
+            showDirectory = !showDirectory;
+            lessons.Visible = showDirectory;
+            window.ClientSize = new Size(window.ClientSize.Width, showDirectory ? 380 : 185);
+            directory.Text = showDirectory ? "收起目录" : "课程目录";
+        };
+
+        tray = new NotifyIcon
+        {
+            Text = "奶蛙桌面助手 · cxtudy-auto",
+            Icon = SystemIcons.Application,
+            ContextMenuStrip = new ContextMenuStrip(),
+            Visible = true
+        };
+        tray.ContextMenuStrip.Items.Add("显示桌面面板", null, delegate
+        {
+            dismissed = false;
+            if (target != IntPtr.Zero) SetForegroundWindow(target);
+        });
+        tray.ContextMenuStrip.Items.Add("在 Edge 打开实验室课程", null, delegate {
+            try { using (Process.Start(new ProcessStartInfo("msedge.exe", "https://sakt.nuist.edu.cn/students/myCourse") { UseShellExecute = true })) { } }
+            catch (Win32Exception error) { MessageBox.Show(error.Message, "无法打开 Microsoft Edge"); }
+        });
+        tray.ContextMenuStrip.Items.Add("退出桌面面板", null, delegate { ExitThread(); });
+        timer.Tick += delegate { TrackWindow(); };
+        timer.Start();
+    }
+
+    internal static bool ShouldShow(bool studyVisible, bool studyForeground, bool panelForeground)
+    {
+        return studyVisible && (studyForeground || panelForeground);
+    }
+
+    internal static Point PanelLocation(Rectangle study, Rectangle workArea, Size panel)
+    {
+        int x = Math.Max(study.Left, study.Right - panel.Width - 18);
+        int y = study.Top + 64;
+        return new Point(Math.Max(workArea.Left, Math.Min(x, workArea.Right - panel.Width)),
+            Math.Max(workArea.Top, Math.Min(y, workArea.Bottom - panel.Height)));
+    }
+
+    internal static string RunnerArguments(string project, string identity)
+    {
+        if (identity == null || !Regex.IsMatch(identity, @"\A[0-9]+/[0-9]+/[0-9]+\z"))
+            throw new InvalidOperationException("当前课程或章节标识无效。");
+        project = Path.GetFullPath(project);
+        string finalBackslashes = new string('\\', project.Length - project.TrimEnd('\\').Length);
+        return "\"" + project + finalBackslashes + "\" --all --from-current --expected-page " + identity;
+    }
+
+    private void DismissWindow(object sender, FormClosingEventArgs args)
+    {
+        if (args.CloseReason != CloseReason.UserClosing) return;
+        args.Cancel = true;
+        dismissed = true;
+        if (target != IntPtr.Zero) SetForegroundWindow(target);
+        window.Hide();
+    }
+
+    private void TrackWindow()
+    {
+        lab.Track();
+        if (target != IntPtr.Zero && !StudyMsaa.WindowExists(target))
+        {
+            target = IntPtr.Zero;
+            reading = null;
+            dismissed = false;
+            nextSnapshot = TimeSpan.Zero;
+            ShowCourse(new CourseView { Notice = "正在读取当前课程…" });
+        }
+        if (target == IntPtr.Zero && clock.Elapsed >= nextDiscovery)
+        {
+            target = StudyMsaa.TryFindStudyWindow();
+            nextDiscovery = clock.Elapsed + TimeSpan.FromSeconds(1);
+        }
+
+        RefreshRunner();
+        NativeRect bounds = new NativeRect();
+        bool available = target != IntPtr.Zero && !IsIconic(target) && GetWindowRect(target, out bounds);
+        bool studyForeground = StudyMsaa.IsForeground(target);
+        bool panelForeground = window.IsHandleCreated && StudyMsaa.IsForeground(window.Handle);
+        if (!ShouldShow(available, studyForeground, panelForeground))
+        {
+            window.Hide();
+            dismissed = false;
+            return;
+        }
+        if (dismissed) return;
+
+        var area = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        window.Location = PanelLocation(area, Screen.FromRectangle(area).WorkingArea, window.Size);
+        if (!window.Visible) window.Show();
+        bool otherRunner = runner == null && IsPlaybackRunning();
+        if (reading != null && reading.IsCompleted)
+        {
+            ShowCourse(reading.Result);
+            reading = null;
+            nextSnapshot = clock.Elapsed + TimeSpan.FromSeconds(runner != null || otherRunner ? 12 : 4);
+        }
+        if (reading == null && clock.Elapsed >= nextSnapshot) reading = ReadCourse(target);
+
+        start.Enabled = course != null && course.Identity != null && runner == null && !otherRunner;
+        stop.Enabled = runner != null;
+        status.Text = runner != null ? runnerMessage ?? "正在启动桌面续播…" :
+            otherRunner ? "已有续播任务在运行。" : message ?? (course == null ? "正在读取当前课程…" : course.Notice);
+    }
+
+    private static Task<CourseView> ReadCourse(IntPtr window)
+    {
+        var result = new TaskCompletionSource<CourseView>();
+        var thread = new Thread(() =>
+        {
+            var view = new CourseView();
+            try
+            {
+                var page = CourseCatalog.Parse(StudyMsaa.ReadVideo(window, null));
+                view.Chapter = page.Title;
+                view.Lessons = page.Lessons.Select(lesson => lesson.Number + "  " + lesson.Title).ToArray();
+                var current = page.Lessons[page.GetStartIndex(true)];
+                view.Chapter = current.Number + "  " + current.Title;
+                view.Identity = page.PageIdentity;
+                view.Notice = "共 " + view.Lessons.Length + " 节 · 当前页 " + page.Players.Count + " 个播放器";
+                if (page.RequiresForeground) view.Notice += " · 需前台观看";
+            }
+            catch (Exception error) { view.Notice = error.Message; }
+            result.SetResult(view);
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return result.Task;
+    }
+
+    private void ShowCourse(CourseView current)
+    {
+        if (course == null || !course.Lessons.SequenceEqual(current.Lessons))
+        {
+            lessons.Items.Clear();
+            lessons.Items.AddRange(current.Lessons);
+        }
+        if (course == null || course.Identity != current.Identity) message = null;
+        course = current;
+        chapter.Text = current.Chapter ?? "请在学习通打开章节详情";
+        directory.Enabled = current.Lessons.Length != 0;
+    }
+
+    private static bool IsPlaybackRunning()
+    {
+        Mutex guard;
+        if (!Mutex.TryOpenExisting(StudyMsaa.PlaybackMutexName, out guard)) return false;
+        guard.Dispose();
+        return true;
+    }
+
+    private void StartPlayback()
+    {
+        if (runner != null || IsPlaybackRunning() || course == null || course.Identity == null) return;
+        try
+        {
+            var process = new Process();
+            process.StartInfo = new ProcessStartInfo(runnerPath, RunnerArguments(project, course.Identity))
+            {
+                WorkingDirectory = project,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            runnerMessage = null;
+            process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs args)
+            {
+                if (ReferenceEquals(runner, sender) && args.Data != null && args.Data.Length > 20 &&
+                    Regex.IsMatch(args.Data, @"^\d{4}-\d\d-\d\d "))
+                    runnerMessage = args.Data.Substring(20);
+            };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args)
+            {
+                if (ReferenceEquals(runner, sender) && args.Data != null) runnerMessage = args.Data;
+            };
+            runner = process;
+            if (!process.Start()) throw new InvalidOperationException("续播器未启动。");
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            SetForegroundWindow(target);
+        }
+        catch (Exception error)
+        {
+            if (runner != null) runner.Dispose();
+            runner = null;
+            message = "续播启动失败。" + error.Message;
+        }
+    }
+
+    private void RefreshRunner()
+    {
+        if (runner == null || !runner.HasExited) return;
+        runner.WaitForExit();
+        message = runnerMessage ?? (runner.ExitCode == 0 ? "续播结束。" : "续播已退出，请查看项目 logs 目录。");
+        runner.Dispose();
+        runner = null;
+    }
+
+    private void StopPlayback()
+    {
+        if (runner == null) return;
+        if (runner.HasExited) { RefreshRunner(); return; }
+        try
+        {
+            runner.Kill();
+            runner.WaitForExit();
+            runner.Dispose();
+            runner = null;
+            message = "已停止面板启动的续播。";
+        }
+        catch (InvalidOperationException) { RefreshRunner(); }
+        catch (Win32Exception error) { runnerMessage = "无法停止续播。" + error.Message; }
+    }
+
+    private void OpenMilkFrog()
+    {
+        try { using (Process.Start(new ProcessStartInfo("msedge.exe", StudyHome) { UseShellExecute = true })) { } }
+        catch (Win32Exception error) { message = "无法打开 Microsoft Edge。" + error.Message; }
+    }
+
+    protected override void ExitThreadCore()
+    {
+        timer.Dispose();
+        if (runner != null) StopPlayback();
+        tray.Visible = false;
+        tray.ContextMenuStrip.Dispose();
+        tray.Dispose();
+        window.Dispose();
+        lab.Dispose();
+        base.ExitThreadCore();
+    }
+}

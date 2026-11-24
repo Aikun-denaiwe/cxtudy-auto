@@ -30,14 +30,20 @@ internal static class CourseCatalogTest
         var page = CourseCatalog.Parse(tree);
         Require(page.Lessons.Select(x => x.Number).SequenceEqual(new[] { "7.2.1", "8.1" }), "directory order");
         Require(page.Course == "5/8" && page.Chapter == "90" && page.LoadedTab == 0 && page.Tabs.Count == 2, "page identity");
+        Require(page.PageIdentity == "5/8/90", "desktop launch identity includes course, class and chapter");
         Require(page.Players.Count == 2 && page.PendingPlayer == 1, "separate sibling task markers");
         Require(!page.RequiresForeground, "unrestricted card");
         tree.Insert(15, Node(3, 41, "观看时不可离开或将页面最小化"));
         Require(CourseCatalog.Parse(tree).RequiresForeground, "foreground viewing required");
         tree.RemoveAt(15);
+        tree.Insert(15, Node(3, 43, "提交答案"));
+        Require(CourseCatalog.Parse(tree).HasVideoQuestion, "video question needs manual action");
+        tree.RemoveAt(15);
+        Require(!CourseCatalog.Parse(tree).HasVideoQuestion, "ordinary video has no question prompt");
         var clock = new List<StudyMsaa.Control> { Node(3, 41, "当前时间"), Node(3, 41, "0:14") };
         Require(CourseCatalog.Position(clock) == "0:14", "player clock");
         Require(CourseCatalog.Position(page.Players[0]) == null, "missing clock");
+        CheckResumeAndPlayback(page, clock);
         tree[12] = Node(3, 34, "任务点已完成");
         Require(CourseCatalog.Parse(tree).PendingPlayer == -1, "all videos completed");
         tree[12] = Node(3, 20, "");
@@ -49,5 +55,36 @@ internal static class CourseCatalogTest
         var stale = CourseCatalog.Parse(tree);
         Require(stale.LoadedTab == -1 && stale.Players.Count == 0, "previous chapter iframe ignored");
         Console.WriteLine("Course catalog regression checks passed.");
+    }
+
+    private static void CheckResumeAndPlayback(CourseCatalog page, List<StudyMsaa.Control> clock)
+    {
+        page.Title = "另一个章节";
+        Require(page.GetStartIndex(false) == 0, "whole-course mode starts at first chapter");
+        Require(page.GetStartIndex(true) == 1, "resume starts at current chapter");
+        page.Lessons.Add(new CourseCatalog.Lesson { Number = "9.1", Title = page.Title });
+        try
+        {
+            page.GetStartIndex(true);
+            throw new Exception("resume accepted an ambiguous chapter");
+        }
+        catch (InvalidOperationException) { }
+        page.Lessons.RemoveAt(2);
+
+        Require(CourseCatalog.Duration(clock) == null, "missing duration is not inferred");
+        clock.AddRange(new[] { Node(3, 41, "时长"), Node(3, 41, "7:07") });
+        Require(CourseCatalog.Duration(clock) == "7:07", "player duration");
+
+        var watch = new ForegroundPlaybackWatch();
+        Require(watch.Observe("0:14", true, TimeSpan.Zero) == ForegroundPlaybackWatch.Action.None, "first time is a baseline");
+        Require(watch.Observe("0:14", true, TimeSpan.FromSeconds(29)) == ForegroundPlaybackWatch.Action.None, "buffering gets time to recover");
+        Require(watch.Observe("0:14", true, TimeSpan.FromSeconds(30)) == ForegroundPlaybackWatch.Action.PauseToResume, "confirmed stall requests one recovery");
+        watch.Observe("0:14", false, TimeSpan.FromSeconds(40));
+        Require(watch.Observe("0:14", true, TimeSpan.FromSeconds(41)) == ForegroundPlaybackWatch.Action.None, "restarted playback gets a fresh observation window");
+        Require(watch.Observe("0:14", true, TimeSpan.FromSeconds(71)) == ForegroundPlaybackWatch.Action.Stop, "persistent stall stops without another click");
+        Require(watch.Observe("0:15", true, TimeSpan.FromSeconds(72)) == ForegroundPlaybackWatch.Action.None, "real progress resets recovery");
+        Require(watch.Observe(null, true, TimeSpan.FromSeconds(140)) == ForegroundPlaybackWatch.Action.None, "missing progress cannot prove a stall");
+        Require(watch.Observe("0:15", true, TimeSpan.FromSeconds(141)) == ForegroundPlaybackWatch.Action.None, "no immediate recovery after unavailable progress");
+        Require(watch.Observe("0:15", true, TimeSpan.FromSeconds(171)) == ForegroundPlaybackWatch.Action.PauseToResume, "advancing playback allows a later recovery");
     }
 }
