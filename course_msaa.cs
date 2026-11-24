@@ -90,6 +90,7 @@ public static class StudyMsaa
         }
 
         internal string Value { get { return element.get_accValue(child); } }
+        internal bool Checked { get { return (Convert.ToInt32(element.get_accState(child)) & 16) != 0; } }
         internal string Description { get { return element.get_accDescription(child); } }
     }
 
@@ -194,6 +195,16 @@ public static class StudyMsaa
                 String.Equals(Path.GetFileName(path.ToString()), "msedge.exe", StringComparison.OrdinalIgnoreCase);
         }
         finally { CloseHandle(process); }
+    }
+
+    internal static List<IntPtr> VisibleLabWindows()
+    {
+        var windows = new List<IntPtr>();
+        EnumWindows((window, unused) => {
+            if (IsWindowVisible(window) && IsLabEdge(window)) windows.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return windows;
     }
 
     public static List<Control> Read(IntPtr window, string[] names)

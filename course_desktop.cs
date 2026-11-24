@@ -44,7 +44,7 @@ internal sealed class StudyDesktop : ApplicationContext
     private readonly string project;
     private readonly string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "course_msaa.exe");
     private readonly CompanionWindow window = new CompanionWindow();
-    private readonly LabDesktop lab = new LabDesktop();
+    private readonly LabDesktop lab;
     private readonly Label chapter = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly Label status = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly Button start = new Button { AutoSize = true, Text = "从当前章续播", Enabled = false };
@@ -89,6 +89,7 @@ internal sealed class StudyDesktop : ApplicationContext
     private StudyDesktop(string project)
     {
         this.project = project;
+        lab = new LabDesktop(project);
         window.Text = "奶蛙桌面助手 · cxtudy-auto";
         window.Font = new Font("Microsoft YaHei UI", 10F);
         window.FormBorderStyle = FormBorderStyle.FixedToolWindow;

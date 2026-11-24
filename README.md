@@ -12,6 +12,25 @@
 
 在 Windows 托盘选择「退出桌面面板」可结束本次运行。要关闭以后登录时的自动启动，可以在项目目录执行 `.\桌面面板.cmd -DisableStartup`。
 
+### 实验室视频习题
+
+打开 Edge 中的课程详情页，在面板点「开始 AI 答题」即可监视当前章节。文字判断题、单选题和多选题弹出时，面板会将题干和选项交给已配置的 DeepSeek Harness，按返回的选项原文匹配网页控件。面板逐项核对勾选状态后点击提交，并显示所选字母。最终得分以学校页面为准。图片题、无法识别的题目或模型调用失败时，面板会停止并显示原因。
+
+使用 AI 模式需要 Node.js 和下文的 DeepSeek Harness 配置，模型按用量计费。切换到其他应用时，网页操作暂停；返回同一课程页后会重新核对题目。点击「停止 AI 答题」或关闭面板可停止后续网页操作，已经发出的模型请求仍可能计费。
+
+也可以由你或桌面助手指定答案，无需配置模型。在项目目录打开 PowerShell，运行以下命令。先读取题目，再把示例中的 `A` 换成实际答案；多选可写 `'A,C'`。如果章节、题干或选项发生变化，工具会要求重新读取。
+
+```powershell
+$q = .\course_desktop.ps1 -Quiz read | ConvertFrom-Json
+$q | Format-List chapter, text, options
+if ($q.key) {
+    .\course_desktop.ps1 -Quiz choose -Question $q.key -Choices A
+    if ($LASTEXITCODE -eq 0) {
+        .\course_desktop.ps1 -Quiz submit -Question $q.key -Choices A
+    }
+}
+```
+
 ## Windows 快速开始
 
 适用于 64 位 Windows 上已登录的学习通桌面客户端。双击入口使用系统的 .NET Framework 4.x 编译器，无需手动编译、安装 Python 或配置 AI 密钥。

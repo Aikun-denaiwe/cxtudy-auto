@@ -1,4 +1,4 @@
-﻿param([switch]$DisableStartup)
+﻿param([switch]$DisableStartup, [ValidateSet('read','choose','submit')][string]$Quiz, [string]$Question, [string]$Choices)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -26,7 +26,7 @@ $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.
 if (-not (Test-Path -LiteralPath $compiler)) { throw '需要 64 位 Windows 的 .NET Framework 4.x 编译器。' }
 
 # The two executables in a build directory always come from the same sources.
-$sources = @('course_msaa.cs', 'course_catalog.cs', 'course_msaa_runner.cs', 'course_desktop.cs', 'lab_course.cs', 'lab_desktop.cs') |
+$sources = @('course_msaa.cs', 'course_catalog.cs', 'course_msaa_runner.cs', 'course_desktop.cs', 'lab_course.cs', 'lab_desktop.cs', 'lab_quiz.cs', 'lab_quiz_cli.cs') |
     ForEach-Object { Join-Path $project $_ }
 $hash = [Security.Cryptography.SHA256]::Create()
 try {
@@ -37,6 +37,7 @@ finally { $hash.Dispose() }
 $build = Join-Path $installRoot $version.Substring(0, 16)
 $panel = Join-Path $build 'cxtudy-desktop.exe'
 $runner = Join-Path $build 'course_msaa.exe'
+$quizTool = Join-Path $build 'lab_quiz.exe'
 
 $setupLock = New-Object System.Threading.Mutex($false, 'Local\CxstudyDesktopSetup')
 $locked = $false
@@ -45,12 +46,19 @@ try {
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw '桌面面板安装已在运行。' }
 
-    if (-not (Test-Path -LiteralPath $panel) -or -not (Test-Path -LiteralPath $runner)) {
+    if (-not (Test-Path -LiteralPath $panel) -or -not (Test-Path -LiteralPath $runner) -or -not (Test-Path -LiteralPath $quizTool)) {
         $null = New-Item -Path $build -ItemType Directory -Force
         & $compiler /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:$runner" $sources[0] $sources[1] $sources[2]
         if ($LASTEXITCODE -ne 0) { throw '视频续播器编译失败。' }
-        & $compiler /nologo /target:winexe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$panel" $sources[0] $sources[1] $sources[3] $sources[4] $sources[5]
+        & $compiler /nologo /target:winexe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$panel" $sources[0] $sources[1] $sources[3] $sources[4] $sources[5] $sources[6]
         if ($LASTEXITCODE -ne 0) { throw '桌面面板编译失败。' }
+        & $compiler /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:$quizTool" $sources[0] $sources[4] $sources[6] $sources[7]
+        if ($LASTEXITCODE -ne 0) { throw '视频习题工具编译失败。' }
+    }
+
+    if ($Quiz) {
+        if ($Quiz -eq 'read') { & $quizTool read } else { & $quizTool $Quiz $Question $Choices }
+        exit $LASTEXITCODE
     }
 
     $shortcut = $shell.CreateShortcut($shortcutPath)

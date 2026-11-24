@@ -2,14 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 // Only the visible Edge renderer is used. Accessible controls stay on their creating STA.
 internal sealed class LabCourse
 {
     internal string Id, Title, Time, Playback;
     internal bool Quiz;
+    internal LabQuestion Question;
+    internal bool Submitted, AnswerMatched;
     internal string[] Chapters = new string[0];
-    internal enum Action { Read, Play, Pause, Select }
+    internal enum Action { Read, Play, Pause, Select, Answer, Mark, Submit }
 
     internal static string Identity(string url)
     {
@@ -50,7 +53,8 @@ internal sealed class LabCourse
         return null;
     }
 
-    internal static LabCourse Read(IntPtr window, LabCourse expected = null, Action action = Action.Read, string selection = null)
+    internal static LabCourse Read(IntPtr window, LabCourse expected = null, Action action = Action.Read, string selection = null,
+        int[] answer = null, CancellationToken cancellation = default(CancellationToken))
     {
         if (!StudyMsaa.IsLabEdge(window)) return null;
         foreach (var renderer in StudyMsaa.Renderers(window, true))
@@ -78,10 +82,25 @@ internal sealed class LabCourse
             var title = content.TakeWhile(c => c != media).LastOrDefault(c => c.Role == 41 && c.Name.Length != 0);
             page.Title = media != null && title != null ? title.Name : null;
             page.Quiz = content.Any(c => c.Name == "视频习题");
+            var dialog = page.Quiz ? LabDialog.Parse(content) : null;
+            if (dialog != null) page.Question = dialog.Question;
             page.Playback = buttons.Length == 1 ? (IsPlay(buttons[0]) ? "已暂停" : "播放中") : null;
             var chapters = content.Where(c => c.Role == 41 && Regex.IsMatch(c.Name, @"^[（(][^()（）]{1,16}[)）]\s*\S")).ToArray();
             page.Chapters = chapters.Select(c => c.Name).Distinct().ToArray();
             if (action == Action.Read) return page;
+            if (action == Action.Answer || action == Action.Mark || action == Action.Submit) {
+                if (expected == null || expected.Id != id || expected.Title != page.Title || dialog == null ||
+                    !dialog.Question.Same(expected.Question)) throw new InvalidOperationException("题目已变化。");
+                int indexToChange = dialog.Question.NextChange(dialog.Choices.Select(c => c.Checked).ToArray(), answer);
+                if (action == Action.Mark && indexToChange < 0) { page.AnswerMatched = true; return page; }
+                if (action == Action.Submit && indexToChange >= 0) throw new InvalidOperationException("网页勾选与指定答案不一致。");
+                var control = indexToChange < 0 ? dialog.Submit : dialog.Choices[indexToChange];
+                cancellation.ThrowIfCancellationRequested();
+                if (control == null || Identity(document.Value) != id || !control.Invoke(window))
+                    throw new InvalidOperationException("网页控件不可用，请核对课程页。");
+                page.Submitted = indexToChange < 0;
+                return page;
+            }
             string blocked = page.BlockReason(expected);
             if (blocked != null) throw new InvalidOperationException(blocked);
             var matches = action == Action.Select ? chapters.Where(c => c.Name == selection).ToArray()
