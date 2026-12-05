@@ -6,6 +6,37 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+internal sealed class QuizModePicker : ComboBox
+{
+    private const string Manual = "自动勾选，手动提交";
+    private const string Suggest = "只看建议";
+    private const string Direct = "核对后直接提交（仅本次）";
+
+    internal QuizModePicker()
+    {
+        Name = "quizMode";
+        AccessibleName = "AI 答题方式";
+        Dock = DockStyle.Fill;
+        DropDownStyle = ComboBoxStyle.DropDownList;
+        Items.AddRange(new object[] { Manual, Suggest, Direct });
+        SelectedItem = Manual;
+    }
+
+    internal QuizMode BeginSession()
+    {
+        Enabled = false;
+        if (SelectedItem as string == Direct) return QuizMode.Direct;
+        if (SelectedItem as string == Manual) return QuizMode.Manual;
+        return QuizMode.Suggest;
+    }
+
+    internal void EndSession()
+    {
+        if (SelectedItem as string == Direct) SelectedItem = Manual;
+        Enabled = true;
+    }
+}
+
 internal sealed class LabDesktop : Form
 {
     [DllImport("user32.dll")]
@@ -29,6 +60,7 @@ internal sealed class LabDesktop : Form
     private string notice;
     private readonly string project;
     private readonly Button watch = new Button { AutoSize = true, Text = "开始 AI 答题" };
+    private readonly QuizModePicker quizMode = new QuizModePicker();
     private readonly Label watchStatus = new Label { AutoEllipsis = true, Dock = DockStyle.Fill };
     private LabQuizMonitor monitor;
 
@@ -41,23 +73,25 @@ internal sealed class LabDesktop : Form
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         Font = new Font("Microsoft YaHei UI", 10F);
-        ClientSize = new Size(420, 190);
+        ClientSize = new Size(420, 230);
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10),
-            ColumnCount = 2, RowCount = 5 };
+            ColumnCount = 2, RowCount = 6 };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.Controls.Add(title, 0, 0); grid.SetColumnSpan(title, 2);
         grid.Controls.Add(status, 0, 1); grid.SetColumnSpan(status, 2);
         grid.Controls.Add(catalog, 0, 2); grid.Controls.Add(select, 1, 2);
         grid.Controls.Add(play, 0, 3);
-        grid.Controls.Add(watch, 1, 3);
-        grid.Controls.Add(watchStatus, 0, 4); grid.SetColumnSpan(watchStatus, 2);
+        grid.Controls.Add(quizMode, 0, 4);
+        grid.Controls.Add(watch, 1, 4);
+        grid.Controls.Add(watchStatus, 0, 5); grid.SetColumnSpan(watchStatus, 2);
         watchStatus.Text = "AI 答题使用已配置的 DeepSeek，按用量计费";
         Controls.Add(grid);
         play.Click += delegate { if (page != null) Request(page.Playback == "播放中" ? LabCourse.Action.Pause : LabCourse.Action.Play); };
         select.Click += delegate { Request(LabCourse.Action.Select); };
         watch.Click += delegate {
-            if (monitor != null && !monitor.Finished) {
+            if (monitor != null) {
+                if (monitor.Finished) return;
                 monitor.Stop();
                 watch.Enabled = false;
                 watchStatus.Text = "已停止网页操作，正在结束监视";
@@ -67,7 +101,7 @@ internal sealed class LabDesktop : Form
             if (!SetForegroundWindow(target) && !StudyMsaa.IsForeground(target)) {
                 SetNotice("请切回实验室课程页后重试。"); return;
             }
-            monitor = new LabQuizMonitor();
+            monitor = new LabQuizMonitor(quizMode.BeginSession());
             monitor.Start(this.project, target, page);
             watch.Text = "停止 AI 答题";
         };
@@ -116,7 +150,12 @@ internal sealed class LabDesktop : Form
     {
         if (monitor != null) {
             if (watch.Enabled || monitor.Finished) watchStatus.Text = monitor.Status;
-            if (monitor.Finished) { monitor = null; watch.Text = "开始 AI 答题"; watch.Enabled = true; }
+            if (monitor.Finished) {
+                monitor = null;
+                quizMode.EndSession();
+                watch.Text = "开始 AI 答题";
+                watch.Enabled = true;
+            }
         }
         IntPtr front = StudyMsaa.GetForegroundWindow();
         IntPtr browser = IsHandleCreated && front == Handle ? target : front;

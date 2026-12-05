@@ -74,11 +74,24 @@ internal sealed class LabDialog
     }
 }
 
+internal enum QuizMode { Manual, Suggest, Direct }
+
 internal sealed class LabQuizMonitor
 {
     internal volatile string Status;
     internal volatile bool Finished;
     private readonly CancellationTokenSource stop = new CancellationTokenSource();
+    private readonly QuizMode mode;
+    private LabCourse pending;
+    private int[] selected;
+    private bool waitingForUser, submitted;
+    private int attempts;
+    private string letters;
+
+    internal LabQuizMonitor(QuizMode mode)
+    {
+        this.mode = mode;
+    }
 
     internal void Stop() { stop.Cancel(); }
 
@@ -97,11 +110,6 @@ internal sealed class LabQuizMonitor
 
     private void Watch(string project, IntPtr window, LabCourse chapter)
     {
-        LabCourse pending = null;
-        int[] selected = null;
-        bool submitted = false;
-        int attempts = 0;
-        string letters = "";
         while (true) {
             stop.Token.ThrowIfCancellationRequested();
             if (!StudyMsaa.WindowExists(window)) { Status = "课程窗口已关闭"; return; }
@@ -110,34 +118,56 @@ internal sealed class LabQuizMonitor
                 if (page == null || page.Id != chapter.Id || page.Title != chapter.Title) {
                     Status = "已离开本节，监视结束"; return;
                 }
-                if (pending != null && (!page.Quiz || !pending.Question.Same(page.Question))) {
-                    Status = submitted ? "上一题已选 " + letters + "，题目弹窗已变化" : "题目已变化，已丢弃旧答案";
-                    pending = null; selected = null; submitted = false; attempts = 0;
-                }
-                if (page.Quiz) {
-                    if (page.Question == null) throw new InvalidOperationException("无法完整读取题干或选项，请查看网页。");
-                    if (pending == null) {
-                        pending = page;
-                        Status = "DeepSeek 正在回答：" + page.Question.Text;
-                        selected = Solve(project, page, stop.Token);
-                        page.Question.NextChange(new bool[page.Question.Options.Length], selected);
-                        letters = String.Join("、", selected.Select(i => ((char)('A' + i)).ToString()));
-                        stop.Token.ThrowIfCancellationRequested();
-                        // Return to the loop for a fresh page after the model call.
-                    } else if (!submitted) {
-                        if (++attempts > page.Question.Options.Length + 3)
-                            throw new InvalidOperationException("选项状态未得到网页确认。");
-                        var result = LabCourse.Read(window, pending, LabCourse.Action.Answer, null, selected, stop.Token);
-                        if (result == null) throw new InvalidOperationException("课程页已关闭。");
-                        submitted = result.Submitted;
-                        Status = submitted ? "已提交 " + letters + "，等待网页反馈" : "正在核对选项 " + letters;
-                    } else if (++attempts > page.Question.Options.Length + 20) {
-                        throw new InvalidOperationException("已点击提交，弹窗仍在，请核对网页反馈。");
-                    }
-                }
+                Tick(page, p => Solve(project, p, stop.Token),
+                    (p, action, answer) => LabCourse.Read(window, p, action, null, answer, stop.Token));
             }
             stop.Token.WaitHandle.WaitOne(700);
         }
+    }
+
+    internal void Tick(LabCourse page, Func<LabCourse, int[]> solve,
+        Func<LabCourse, LabCourse.Action, int[], LabCourse> apply)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        if (pending != null && (!page.Quiz || !pending.Question.Same(page.Question))) {
+            Status = submitted ? "上一题已点击提交，结果请看网页" : "正在监视本节视频习题";
+            pending = null;
+            selected = null;
+            waitingForUser = submitted = false;
+            attempts = 0;
+        }
+        if (!page.Quiz) return;
+        if (page.Question == null) throw new InvalidOperationException("无法完整读取题干或选项，请查看网页。");
+        if (pending == null) {
+            pending = page;
+            Status = "DeepSeek 正在回答：" + page.Question.Text;
+            selected = solve(page);
+            stop.Token.ThrowIfCancellationRequested();
+            page.Question.NextChange(new bool[page.Question.Options.Length], selected);
+            letters = String.Join("、", selected.Select(i => ((char)('A' + i)).ToString()));
+            // Re-read the page on the next tick before showing or applying the answer.
+            return;
+        }
+        if (waitingForUser) return;
+        if (mode == QuizMode.Suggest) {
+            Status = "建议选 " + letters + "，请在网页选择并提交";
+            waitingForUser = true;
+            return;
+        }
+        if (submitted) {
+            if (++attempts > 20) throw new InvalidOperationException("已点击提交，弹窗仍在，请核对网页反馈。");
+            return;
+        }
+        if (++attempts > page.Question.Options.Length + 3)
+            throw new InvalidOperationException("选项状态未得到网页确认。");
+        var action = mode == QuizMode.Direct ? LabCourse.Action.Answer : LabCourse.Action.Mark;
+        var result = apply(pending, action, selected);
+        if (result == null) throw new InvalidOperationException("课程页已关闭。");
+        submitted = result.Submitted;
+        waitingForUser = result.AnswerMatched;
+        if (submitted) attempts = 0;
+        Status = submitted ? "已点击提交 " + letters + "，等待网页反馈" :
+            waitingForUser ? "已勾选 " + letters + "，可修改后在网页提交" : "正在核对选项 " + letters;
     }
 
     private sealed class Answer { public string id { get; set; } public int[] selected { get; set; } }

@@ -12,8 +12,26 @@ internal static class DesktopPanelTest
         if (!condition) throw new InvalidOperationException(message);
     }
 
+    [STAThread]
     private static void Main()
     {
+        using (var lab = new LabDesktop(".")) {
+            var modes = lab.Controls.Find("quizMode", true).SingleOrDefault() as System.Windows.Forms.ComboBox;
+            Require(modes != null && modes.Items.Count == 3 && modes.Text == "自动勾选，手动提交",
+                "offer three quiz modes and default to manual submission");
+            var picker = (QuizModePicker)modes;
+            Require(picker.BeginSession() == QuizMode.Manual && !picker.Enabled, "lock manual mode while running");
+            picker.EndSession();
+            picker.SelectedItem = "核对后直接提交（仅本次）";
+            Require(picker.BeginSession() == QuizMode.Direct && !picker.Enabled, "explicit direct submission");
+            picker.EndSession();
+            Require(picker.Enabled && picker.Text == "自动勾选，手动提交", "direct submission expires when monitoring ends");
+            picker.SelectedItem = "只看建议";
+            Require(picker.BeginSession() == QuizMode.Suggest, "honor suggestions only");
+            picker.EndSession();
+            Require(picker.Enabled && picker.Text == "只看建议", "keep the read-only preference");
+        }
+        TestSubmissionModes();
         TestVideoQuestion();
         string url = "https://sakt.nuist.edu.cn/students/courseDetail?graphId=12&id=34";
         Require(LabCourse.Identity(url) == "12/34", "identify a lab course");
@@ -57,6 +75,38 @@ internal static class DesktopPanelTest
         }
         catch (InvalidOperationException) { }
         Console.WriteLine("Desktop panel regression checks passed.");
+    }
+
+    private static void TestSubmissionModes()
+    {
+        var first = new LabCourse { Quiz = true, Question = new LabQuestion("single", "第一题", new[] { "甲", "乙" }) };
+        var next = new LabCourse { Quiz = true, Question = new LabQuestion("single", "第二题", new[] { "甲", "乙" }) };
+        foreach (var mode in new[] { QuizMode.Suggest, QuizMode.Manual, QuizMode.Direct }) {
+            int calls = 0;
+            var actions = new List<LabCourse.Action>();
+            var monitor = new LabQuizMonitor(mode);
+            Func<LabCourse, int[]> solve = p => { calls++; return new[] { 1 }; };
+            Func<LabCourse, LabCourse.Action, int[], LabCourse> apply = (p, action, answer) => {
+                Require(p == first && answer.SequenceEqual(new[] { 1 }), "apply the current answer only");
+                actions.Add(action);
+                return new LabCourse {
+                    AnswerMatched = actions.Count == 2 && action == LabCourse.Action.Mark,
+                    Submitted = actions.Count == 2 && action == LabCourse.Action.Answer
+                };
+            };
+            for (int i = 0; i < 8; i++) monitor.Tick(first, solve, apply);
+            Require(calls == 1 && monitor.Status.Contains("B"), "show one suggestion per question");
+            if (mode == QuizMode.Suggest) Require(actions.Count == 0, "suggestions must never touch controls");
+            if (mode == QuizMode.Manual) Require(actions.SequenceEqual(new[] { LabCourse.Action.Mark, LabCourse.Action.Mark }),
+                "stop marking after confirmation so user edits survive");
+            if (mode == QuizMode.Direct) Require(actions.SequenceEqual(new[] { LabCourse.Action.Answer, LabCourse.Action.Answer }),
+                "do not repeat submission while the dialog stays open");
+            monitor.Tick(next, solve, apply);
+            Require(calls == 2, "process the next question in the same mode");
+            monitor.Stop();
+            try { monitor.Tick(next, solve, apply); throw new Exception("cancelled monitor continued"); }
+            catch (OperationCanceledException) { }
+        }
     }
 
     private static StudyMsaa.Control Node(int role, string name, int depth)
