@@ -11,6 +11,50 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+internal sealed class PanelWake : IDisposable
+{
+    private readonly EventWaitHandle wake;
+    private readonly Mutex instance;
+    internal readonly bool IsPrimary;
+
+    internal PanelWake(string name)
+    {
+        // Publish the signal before claiming the mutex, even during simultaneous launches.
+        wake = new EventWaitHandle(false, EventResetMode.AutoReset, name + "Wake");
+        instance = new Mutex(false, name, out IsPrimary);
+        if (!IsPrimary) wake.Set();
+    }
+    internal bool Consume() { return wake.WaitOne(0); }
+    public void Dispose() { instance.Dispose(); wake.Dispose(); }
+}
+
+internal sealed class PanelHotkey : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr window, int id);
+    private readonly Action toggle;
+    internal readonly bool Registered;
+
+    internal PanelHotkey(Action toggle)
+    {
+        this.toggle = toggle;
+        CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // HWND_MESSAGE
+        Registered = RegisterHotKey(Handle, 1, 0x4001, (uint)Keys.N); // MOD_NOREPEAT | MOD_ALT
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0312 && m.WParam == new IntPtr(1)) toggle();
+        else base.WndProc(ref m);
+    }
+    public void Dispose()
+    {
+        if (Registered) UnregisterHotKey(Handle, 1);
+        DestroyHandle();
+    }
+}
+
 internal sealed class StudyDesktop : ApplicationContext
 {
     internal const string InstanceMutexName = @"Local\CxstudyDesktopPanel";
@@ -47,6 +91,11 @@ internal sealed class StudyDesktop : ApplicationContext
     private readonly Button directory = new SoftButton { Text = "课程目录", Enabled = false };
     private readonly ListBox lessons = new ListBox { Dock = DockStyle.Fill, Visible = false, HorizontalScrollbar = true };
     private readonly NotifyIcon tray;
+    private readonly PanelHotkey hotkey;
+    private readonly Icon trayIcon;
+    internal NaiwaWindow Panel { get { return window; } }
+    private bool waiting, hidden;
+    private IntPtr lastLab;
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 350 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
@@ -71,29 +120,40 @@ internal sealed class StudyDesktop : ApplicationContext
             using (var sample = new LabDesktop(".", true)) Application.Run(sample);
             return;
         }
-        if (args.Length != 1 || !Directory.Exists(args[0]))
+        bool show = args.Length == 2 && args[1] == "--show";
+        if ((!show && args.Length != 1) || !Directory.Exists(args[0]))
         {
             MessageBox.Show("找不到 cxtudy-auto 项目目录，请从项目文件夹安装桌面面板。", "奶娃助手");
             return;
         }
 
-        bool created;
-        using (var instance = new Mutex(false, InstanceMutexName, out created))
+        using (var instance = new PanelWake(InstanceMutexName))
         {
-            if (!created) return;
+            if (!instance.IsPrimary) return;
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var desktop = new StudyDesktop(Path.GetFullPath(args[0]))) Application.Run(desktop);
+            using (var desktop = new StudyDesktop(Path.GetFullPath(args[0]), true)) {
+                desktop.timer.Tick += delegate {
+                    if (instance.Consume()) desktop.RestorePanel();
+                    else desktop.TrackWindow();
+                };
+                if (show) desktop.RestorePanel();
+                desktop.timer.Start();
+                Application.Run(desktop);
+            }
         }
     }
 
-    private StudyDesktop(string project)
+    internal StudyDesktop(string project, bool integrateShell)
     {
         this.project = project;
         lab = new LabDesktop(project);
         window.Text = "奶娃助手 · 学习通";
         window.FormClosing += DismissWindow;
+        // User closes are cancelled. An OS close actually destroys a form, so stop polling both.
+        window.FormClosed += delegate { ExitThread(); };
+        lab.FormClosed += delegate { ExitThread(); };
         var web = new SoftButton { Text = "打开学习通网页" };
         window.Add(status, 17, 204, 345, 44);
         window.Add(directory, 14, 253, 171, 34);
@@ -114,27 +174,76 @@ internal sealed class StudyDesktop : ApplicationContext
             directory.Text = showDirectory ? "收起目录" : "课程目录";
         };
 
+        if (!integrateShell) return;
+        hotkey = new PanelHotkey(TogglePanel);
+        trayIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray = new NotifyIcon
         {
-            Text = "奶娃助手 · cxtudy-auto",
-            Icon = SystemIcons.Application,
+            Text = hotkey.Registered ? "奶娃助手 · 单击打开 · Alt+N 显示或隐藏" : "奶娃助手 · 单击打开 · Alt+N 不可用",
+            Icon = trayIcon ?? SystemIcons.Application,
             ContextMenuStrip = new ContextMenuStrip(),
             Visible = true
         };
-        tray.ContextMenuStrip.Items.Add("显示桌面面板", null, delegate
-        {
-            dismissed = false;
-            window.SetView(NaiwaWindow.View.Full);
-            lab.RestorePanel();
-            if (target != IntPtr.Zero) SetForegroundWindow(target);
-        });
+        tray.MouseClick += (sender, e) => { if (e.Button == MouseButtons.Left) RestorePanel(); };
+        tray.ContextMenuStrip.Items.Add("显示桌面面板", null, delegate { RestorePanel(); });
         tray.ContextMenuStrip.Items.Add("在 Edge 打开实验室课程", null, delegate {
             try { using (Process.Start(new ProcessStartInfo("msedge.exe", "https://sakt.nuist.edu.cn/students/myCourse") { UseShellExecute = true })) { } }
             catch (Win32Exception error) { MessageBox.Show(error.Message, "无法打开 Microsoft Edge"); }
         });
         tray.ContextMenuStrip.Items.Add("退出桌面面板", null, delegate { ExitThread(); });
-        timer.Tick += delegate { TrackWindow(); };
-        timer.Start();
+    }
+
+    internal void TogglePanel()
+    {
+        if (!window.Visible && !lab.Visible) { RestorePanel(); return; }
+        hidden = true;
+        waiting = false;
+        window.Hide();
+        lab.DismissPanel();
+    }
+
+    internal void RestorePanel()
+    {
+        hidden = dismissed = false;
+        window.SetView(NaiwaWindow.View.Full);
+        lab.RestorePanel();
+        waiting = true;
+        if (window.Visible && !StudyMsaa.IsForeground(target)) window.Hide();
+        if (tray != null) {
+            IntPtr front = StudyMsaa.GetForegroundWindow();
+            if (!StudyMsaa.IsLabEdge(front) && !StudyMsaa.IsForeground(target) && !lab.Visible) {
+                if (lastLab != IntPtr.Zero && StudyMsaa.IsLabEdge(lastLab) && !IsIconic(lastLab))
+                    SetForegroundWindow(lastLab);
+                else if (target != IntPtr.Zero && StudyMsaa.WindowExists(target) && !IsIconic(target))
+                    SetForegroundWindow(target);
+            }
+            TrackWindow();
+        } else ShowWaitingPanel();
+    }
+
+    private void ShowWaitingPanel()
+    {
+        if (showDirectory) {
+            showDirectory = false;
+            window.SetHeight(350);
+        }
+        reading = null;
+        nextSnapshot = TimeSpan.Zero;
+        ShowCourse(new CourseView());
+        start.Enabled = false;
+        message = null;
+        UpdateWaitingPanel();
+        window.Follow(Screen.FromPoint(Cursor.Position).WorkingArea);
+        if (!window.Visible) window.Show();
+    }
+
+    private void UpdateWaitingPanel()
+    {
+        stop.Enabled = runner != null;
+        window.SetQuick(runner == null ? "续播" : "停止", runner != null);
+        status.Text = runner != null ? runnerMessage ?? "正在续播…" :
+            message ?? "切到学习通客户端或 Edge 实验室课程详情页，助手会自动跟随。";
+        window.Summary("奶娃助手", "打开课程后即可使用", "等待课程", null, status.Text);
     }
 
     internal static bool ShouldShow(bool studyVisible, bool studyForeground, bool panelForeground)
@@ -164,13 +273,23 @@ internal sealed class StudyDesktop : ApplicationContext
         if (args.CloseReason != CloseReason.UserClosing) return;
         args.Cancel = true;
         dismissed = true;
-        if (target != IntPtr.Zero) SetForegroundWindow(target);
+        if (!waiting && target != IntPtr.Zero) SetForegroundWindow(target);
+        waiting = false;
         window.Hide();
     }
 
     private void TrackWindow()
     {
+        RefreshRunner();
+        if (hidden) return;
         lab.Track();
+        if (lab.Visible) {
+            lastLab = lab.CourseWindow;
+            waiting = false;
+            window.Hide();
+            dismissed = false;
+            return;
+        }
         if (target != IntPtr.Zero && !StudyMsaa.WindowExists(target))
         {
             target = IntPtr.Zero;
@@ -185,18 +304,24 @@ internal sealed class StudyDesktop : ApplicationContext
             nextDiscovery = clock.Elapsed + TimeSpan.FromSeconds(1);
         }
 
-        RefreshRunner();
         NativeRect bounds = new NativeRect();
         bool available = target != IntPtr.Zero && !IsIconic(target) && GetWindowRect(target, out bounds);
         bool studyForeground = StudyMsaa.IsForeground(target);
-        bool panelForeground = window.IsHandleCreated && StudyMsaa.IsForeground(window.Handle);
+        bool panelForeground = !waiting && window.Visible && StudyMsaa.IsForeground(window.Handle);
         if (!ShouldShow(available, studyForeground, panelForeground))
         {
+            if (waiting) {
+                if (!window.Visible) ShowWaitingPanel();
+                else UpdateWaitingPanel();
+                return;
+            }
             window.Hide();
             dismissed = false;
             return;
         }
         if (dismissed) return;
+        waiting = false;
+        lastLab = IntPtr.Zero;
 
         var area = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
         window.Follow(area);
@@ -350,9 +475,13 @@ internal sealed class StudyDesktop : ApplicationContext
     {
         timer.Dispose();
         if (runner != null) StopPlayback();
-        tray.Visible = false;
-        tray.ContextMenuStrip.Dispose();
-        tray.Dispose();
+        if (tray != null) {
+            hotkey.Dispose();
+            tray.Visible = false;
+            tray.ContextMenuStrip.Dispose();
+            tray.Dispose();
+            if (trayIcon != null) trayIcon.Dispose();
+        }
         window.Dispose();
         lab.Dispose();
         base.ExitThreadCore();

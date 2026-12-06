@@ -7,6 +7,9 @@ using System.Threading;
 
 internal static class DesktopPanelTest
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
@@ -15,6 +18,47 @@ internal static class DesktopPanelTest
     [STAThread]
     private static void Main()
     {
+        string name = @"Local\NaiwaTest-" + Guid.NewGuid().ToString("N");
+        using (var primary = new PanelWake(name))
+        using (var duplicate = new PanelWake(name)) {
+            Require(primary.IsPrimary && !duplicate.IsPrimary, "one panel per session");
+            Require(primary.Consume() && !primary.Consume(), "duplicate wakes exactly once");
+        }
+        using (var restarted = new PanelWake(name))
+            Require(restarted.IsPrimary && !restarted.Consume(), "fresh launch after exit");
+        bool toggled = false;
+        using (var shortcut = new PanelHotkey(delegate { toggled = true; }))
+        using (var conflict = new PanelHotkey(delegate { })) {
+            Require(!conflict.Registered, "an occupied shortcut must not replace the owner");
+            if (shortcut.Registered) {
+                SendMessage(shortcut.Handle, 0x0312, new IntPtr(1), IntPtr.Zero);
+                Require(toggled, "registered hotkey dispatches toggle");
+            }
+        }
+        using (var test = new StudyDesktop(".", false)) {
+            var panel = test.Panel;
+            panel.Opacity = 0;
+            panel.SetView(NaiwaWindow.View.Pet);
+            test.RestorePanel();
+            Require(panel.Visible && panel.Width > panel.Height, "restore full panel without a course");
+            Require(!panel.Controls.OfType<System.Windows.Forms.Panel>().SelectMany(p => p.Controls.OfType<System.Windows.Forms.Button>())
+                .Single(b => b.Text == "从当前章续播").Enabled, "idle panel cannot start playback");
+            ((System.Windows.Forms.Button)panel.Controls.Find("dismiss", true).Single()).PerformClick();
+            Require(!panel.Visible && !panel.IsDisposed, "close hides panel");
+            test.TogglePanel();
+            Require(panel.Visible, "hotkey restores after close");
+            test.TogglePanel();
+            Require(!panel.Visible, "hotkey hides visible panel");
+            test.ExitThread();
+        }
+        using (var test = new StudyDesktop(".", false)) {
+            test.Panel.Opacity = 0;
+            test.RestorePanel();
+            bool exited = false;
+            test.ThreadExit += delegate { exited = true; };
+            SendMessage(test.Panel.Handle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            Require(exited, "system close must stop polling a disposed form");
+        }
         using (var demo = new LabDesktop(".", true)) {
             demo.Location = new Point(-20000, -20000);
             demo.Opacity = 0;
@@ -116,10 +160,10 @@ internal static class DesktopPanelTest
         Require(!StudyDesktop.ShouldShow(false, true, false), "hide when Study is minimized or closed");
 
         var usable = new Rectangle(0, 0, 1600, 940);
-        var panel = new Size(420, 230);
-        Require(StudyDesktop.PanelLocation(new Rectangle(100, 80, 1100, 700), usable, panel) == new Point(762, 144),
+        var size = new Size(420, 230);
+        Require(StudyDesktop.PanelLocation(new Rectangle(100, 80, 1100, 700), usable, size) == new Point(762, 144),
             "position near top-right of the Study window");
-        Require(StudyDesktop.PanelLocation(new Rectangle(850, 700, 1100, 500), usable, panel) == new Point(1180, 710),
+        Require(StudyDesktop.PanelLocation(new Rectangle(850, 700, 1100, 500), usable, size) == new Point(1180, 710),
             "keep panel in the monitor working area");
         Require(StudyDesktop.RunnerArguments(@"E:\study ai\cxtudy-auto", "1/2/3") ==
             "\"E:\\study ai\\cxtudy-auto\" --all --from-current --expected-page 1/2/3", "launch only the page shown in the panel");

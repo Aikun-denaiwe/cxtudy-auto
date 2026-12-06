@@ -114,7 +114,7 @@ internal sealed class LabDesktop : NaiwaWindow
             return;
         }
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
-            if (e.CloseReason == CloseReason.UserClosing) { if (monitor != null) monitor.Stop(); e.Cancel = true; dismissed = true; Hide(); }
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; DismissPanel(); }
         };
     }
 
@@ -210,6 +210,15 @@ internal sealed class LabDesktop : NaiwaWindow
         var bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
         Follow(bounds);
         if (!Visible) Show();
+    }
+
+    internal IntPtr CourseWindow { get { return target; } }
+
+    internal void DismissPanel()
+    {
+        if (monitor != null) monitor.Stop();
+        dismissed = true;
+        Hide();
     }
 
     internal void RestorePanel()
