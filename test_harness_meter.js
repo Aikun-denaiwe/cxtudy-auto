@@ -2,6 +2,20 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { usageRow, parseHeadlessResult } = require("./harness_meter");
 
+test("partial logs cannot look like a complete bill", () => {
+  const { summarizeSession } = require("./harness_meter");
+  const valid = event("2026-11-19T10:00:00+08:00", 1, {
+    inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 100, cacheWriteTokens: 0,
+  });
+  const report = summarizeSession([valid, { ...valid, seq: 2, data: {} },
+    { ...valid, seq: 3, time: null }, { type: "tool/message" }], {});
+  assert.equal(report.modelCalls, 3);
+  assert.equal(report.incompleteCalls, 2);
+  assert.equal(report.pricedCny, 0.00288);
+  assert.equal(report.rows[2].estimatedCny, null);
+  assert.throws(() => summarizeSession([], {}));
+});
+
 function event(date, seq, usage, model = "deepseek-flash") {
   return {
     type: "assistant/message", seq, time: Date.parse(date),

@@ -1,2 +1,2 @@
 # Keep Windows command files with CRLF in source ZIP downloads.
-*.cmd -text
+*.cmd -text whitespace=cr-at-eol

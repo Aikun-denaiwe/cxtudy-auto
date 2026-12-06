@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,7 +38,7 @@ internal sealed class QuizModePicker : ComboBox
     }
 }
 
-internal sealed class LabDesktop : Form
+internal sealed class LabDesktop : NaiwaWindow
 {
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr window, out RectangleBounds rect);
@@ -45,12 +46,12 @@ internal sealed class LabDesktop : Form
     private static extern bool SetForegroundWindow(IntPtr window);
     [StructLayout(LayoutKind.Sequential)]
     private struct RectangleBounds { public int Left, Top, Right, Bottom; }
-    protected override bool ShowWithoutActivation { get { return true; } }
 
-    private readonly Label title = new Label { AutoEllipsis = true, Dock = DockStyle.Fill };
     private readonly Label status = new Label { AutoEllipsis = true, Dock = DockStyle.Fill };
-    private readonly Button play = new Button { AutoSize = true };
-    private readonly Button select = new Button { AutoSize = true, Text = "打开章节" };
+    private readonly Button play = new SoftButton { BackColor = Green, ForeColor = Color.White };
+    private readonly Button previous = new SoftButton { Text = "上一节" };
+    private readonly Button next = new SoftButton { Text = "下一节" };
+    private readonly Button select = new SoftButton { Text = "打开章节" };
     private readonly ComboBox catalog = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
     private IntPtr target, jobWindow;
     private LabCourse page;
@@ -59,37 +60,36 @@ internal sealed class LabDesktop : Form
     private DateTime nextRead, noticeUntil;
     private string notice;
     private readonly string project;
-    private readonly Button watch = new Button { AutoSize = true, Text = "开始 AI 答题" };
+    private readonly Button watch = new SoftButton { Text = "开始 AI 答题", BackColor = Yellow, Enabled = false };
     private readonly QuizModePicker quizMode = new QuizModePicker();
     private readonly Label watchStatus = new Label { AutoEllipsis = true, Dock = DockStyle.Fill };
     private LabQuizMonitor monitor;
 
-    internal LabDesktop(string project)
+    private readonly bool preview;
+
+    internal LabDesktop(string project, bool preview = false) : base(426)
     {
+        this.preview = preview;
         this.project = project;
-        Text = "奶蛙桌面助手 · 实验室课程";
-        FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        ShowInTaskbar = false;
-        TopMost = true;
-        StartPosition = FormStartPosition.Manual;
-        Font = new Font("Microsoft YaHei UI", 10F);
-        ClientSize = new Size(420, 230);
-        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10),
-            ColumnCount = 2, RowCount = 6 };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.Controls.Add(title, 0, 0); grid.SetColumnSpan(title, 2);
-        grid.Controls.Add(status, 0, 1); grid.SetColumnSpan(status, 2);
-        grid.Controls.Add(catalog, 0, 2); grid.Controls.Add(select, 1, 2);
-        grid.Controls.Add(play, 0, 3);
-        grid.Controls.Add(quizMode, 0, 4);
-        grid.Controls.Add(watch, 1, 4);
-        grid.Controls.Add(watchStatus, 0, 5); grid.SetColumnSpan(watchStatus, 2);
-        watchStatus.Text = "AI 答题使用已配置的 DeepSeek，按用量计费";
-        Controls.Add(grid);
+        Text = "奶娃助手 · 实验室课程";
+        Add(previous, 14, 211, 105, 35);
+        Add(play, 129, 211, 122, 35);
+        Add(next, 261, 211, 105, 35);
+        Add(status, 16, 248, 348, 25);
+        Add(catalog, 16, 279, 241, 28);
+        Add(select, 264, 275, 102, 32);
+        Add(new Label { Text = "答题方式" }, 15, 313, 85, 27);
+        Add(quizMode, 108, 314, 255, 29);
+        Add(watchStatus, 16, 342, 349, 30);
+        Add(watch, 14, 375, 352, 38);
+        watchStatus.Text = "AI 答题使用 DeepSeek，按用量计费";
+        ConnectQuick(() => { if (page != null && play.Enabled) Request(page.Playback == "播放中" ? LabCourse.Action.Pause : LabCourse.Action.Play); });
         play.Click += delegate { if (page != null) Request(page.Playback == "播放中" ? LabCourse.Action.Pause : LabCourse.Action.Play); };
+        previous.Click += delegate { Request(LabCourse.Action.Select, -1); };
+        next.Click += delegate { Request(LabCourse.Action.Select, 1); };
         select.Click += delegate { Request(LabCourse.Action.Select); };
         watch.Click += delegate {
+            if (preview) return;
             if (monitor != null) {
                 if (monitor.Finished) return;
                 monitor.Stop();
@@ -104,7 +104,15 @@ internal sealed class LabDesktop : Form
             monitor = new LabQuizMonitor(quizMode.BeginSession());
             monitor.Start(this.project, target, page);
             watch.Text = "停止 AI 答题";
+            Display();
         };
+        if (preview) {
+            StartPosition = FormStartPosition.CenterScreen;
+            watchStatus.Text = "离线预览 · 播放与切章仅作演示，AI 已停用";
+            ShowPage(new LabCourse { Title = "劳动的价值", Time = "12:30 / 18:24", Playback = "播放中",
+                Chapters = new[] { "(4.3) 劳动的意义", "(4.4) 劳动的价值", "(4.5) 劳动精神" } });
+            return;
+        }
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (e.CloseReason == CloseReason.UserClosing) { if (monitor != null) monitor.Stop(); e.Cancel = true; dismissed = true; Hide(); }
         };
@@ -122,12 +130,22 @@ internal sealed class LabDesktop : Form
         return result.Task;
     }
 
-    private void Request(LabCourse.Action action)
+    private void Request(LabCourse.Action action, int direction = 0)
     {
         if (page == null || page.Quiz || jobIsAction) return;
         IntPtr window = target;
         var expected = page;
-        string selection = catalog.SelectedItem as string;
+        string selection = direction == 0 ? catalog.SelectedItem as string : page.Adjacent(direction);
+        if (action == LabCourse.Action.Select && (selection == null || monitor != null)) return;
+        if (preview) {
+            if (action == LabCourse.Action.Select) {
+                page.Title = Regex.Replace(selection, @"^[（(][^()（）]+[)）]\s*", "");
+                page.Time = "0:00 / 18:24";
+                catalog.SelectedItem = selection;
+            } else page.Playback = action == LabCourse.Action.Play ? "播放中" : "已暂停";
+            Display();
+            return;
+        }
         if (!SetForegroundWindow(window) && !StudyMsaa.IsForeground(window)) {
             SetNotice("请切回 Edge 的课程页后重试。"); return;
         }
@@ -135,7 +153,8 @@ internal sealed class LabDesktop : Form
         if (job != null) job.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         jobWindow = window;
         jobIsAction = true;
-        play.Enabled = select.Enabled = false;
+        play.Enabled = select.Enabled = previous.Enabled = next.Enabled = false;
+        SetQuick(play.Text, false);
         job = Run(() => { LabCourse.Read(window, expected, action, selection); return LabCourse.Read(window); });
     }
 
@@ -175,9 +194,7 @@ internal sealed class LabDesktop : Form
                 if (current) SetNotice(error.Message);
                 if (!jobIsAction && current) { page = null; Hide(); }
             } else if (current) {
-                page = job.Result;
-                if (page == null) { dismissed = false; Hide(); }
-                else Display();
+                ShowPage(job.Result);
             }
             job = null;
             jobIsAction = false;
@@ -191,28 +208,52 @@ internal sealed class LabDesktop : Form
         RectangleBounds r;
         if (page == null || !GetWindowRect(browser, out r)) return;
         var bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
-        Location = StudyDesktop.PanelLocation(bounds, Screen.FromRectangle(bounds).WorkingArea, Size);
+        Follow(bounds);
         if (!Visible) Show();
+    }
+
+    internal void RestorePanel()
+    {
+        dismissed = false;
+        SetView(View.Full);
     }
 
     private void Display()
     {
-        title.Text = page.Title ?? "实验室课程";
+        string activity = page.Quiz ? "视频习题" : page.Playback ?? "等待播放器";
+        Summary(preview ? "劳动理论教育 · 预览" : "实验室课程", page.Title,
+            monitor == null ? activity : "AI 监视中", page.Time, watchStatus.Text);
         status.Text = page.Quiz ? "视频习题已出现" :
             notice != null && DateTime.UtcNow < noticeUntil ? notice :
-            String.Join("  ", new[] { page.Playback ?? "等待播放器",
-                String.IsNullOrEmpty(page.Time) ? "" : "网页进度 " + page.Time }.Where(s => s.Length != 0));
+            page.Chapters.Length == 0 ? "展开网页目录后可切换章节" : "课程目录  ·  " + page.Chapters.Length + " 节";
         play.Text = page.Playback == "播放中" ? "暂停" : "播放";
         play.Enabled = !page.Quiz && page.Playback != null && page.Title != null;
         if (!catalog.Items.Cast<string>().SequenceEqual(page.Chapters)) {
-            var previous = catalog.SelectedItem as string;
+            var priorChoice = catalog.SelectedItem as string;
             catalog.Items.Clear();
             catalog.Items.AddRange(page.Chapters);
-            catalog.SelectedItem = previous == null ? null : page.Chapters.FirstOrDefault(s => s == previous);
-            if (catalog.SelectedIndex == -1 && page.Title != null)
-                catalog.SelectedItem = page.Chapters.FirstOrDefault(s => s.EndsWith(page.Title, StringComparison.Ordinal));
+            catalog.SelectedItem = priorChoice == null ? null : page.Chapters.FirstOrDefault(s => s == priorChoice);
         }
-        select.Enabled = !page.Quiz && page.Chapters.Length != 0 && page.Title != null;
+        if (catalog.SelectedIndex == -1 && page.Title != null)
+            catalog.SelectedItem = page.Chapters.FirstOrDefault(s =>
+                Regex.Replace(s, @"^[（(][^()（）]+[)）]\s*", "") == page.Title);
+        bool canNavigate = !page.Quiz && monitor == null && page.Title != null;
+        select.Enabled = canNavigate && page.Chapters.Length != 0;
+        previous.Enabled = canNavigate && page.Adjacent(-1) != null;
+        next.Enabled = canNavigate && page.Adjacent(1) != null;
+        if (monitor == null) watch.Enabled = !preview && page.Title != null;
+        SetQuick(play.Text, play.Enabled);
+    }
+
+    internal void ShowPage(LabCourse snapshot)
+    {
+        if (page != null && snapshot != null && (page.Id != snapshot.Id || page.Title != snapshot.Title)) {
+            catalog.SelectedIndex = -1;
+            if (monitor == null && quizMode.SelectedIndex == 2) quizMode.EndSession();
+        }
+        page = snapshot;
+        if (page == null) { dismissed = false; Hide(); }
+        else Display();
     }
 
     protected override void Dispose(bool disposing)

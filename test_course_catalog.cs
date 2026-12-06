@@ -49,6 +49,13 @@ internal static class CourseCatalogTest
         tree[12] = Node(3, 20, "");
         tree[14] = Node(4, 43, "重播");
         Require(CourseCatalog.Parse(tree).PendingPlayer == -1, "optional video ended");
+        tree[12] = Node(3, 34, "任务点未完成");
+        tree.Insert(13, Node(3, 34, "任务点已完成"));
+        try { CourseCatalog.Parse(tree); throw new Exception("conflicting task markers allowed a replay to count as complete"); }
+        catch (InvalidOperationException ex) { Require(ex.Message.Contains("任务点"), "explain the conflict"); }
+        tree.RemoveAt(13);
+        Require(CourseCatalog.Parse(tree).PendingPlayer == 1, "unfinished marker overrides replay");
+        tree[12] = Node(3, 20, "");
         tree[14] = Node(4, 43, "播放");
         Require(CourseCatalog.Parse(tree).PendingPlayer == 1, "optional player has not ended");
         tree[6] = Node(1, 15, "", "", "https://example.invalid/knowledge/cards?knowledgeid=89&num=0");

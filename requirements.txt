@@ -3,7 +3,6 @@ pyautogui>=0.9.54
 pygetwindow>=0.0.9
 pillow>=10.0.0
 
-# 可选：装了才能用 OCR 辅助（“时长 mm:ss / mm:ss”“题量”“已完成”“判断题/多选题”），
-# 还需要系统里安装 tesseract 可执行文件，并带 chi_sim 语言包。
-# pytesseract>=0.3.10
+# run.py 的坐标测验流程需要 OCR。另请安装 Tesseract 和 chi_sim、eng 语言包。
+pytesseract>=0.3.10
 # opencv-python-headless>=4.9.0

@@ -289,13 +289,15 @@ public static class StudyMsaa
 
     public static VideoPage ReadPage(IntPtr window, string title, string next)
     {
-        var controls = ReadVideo(window, new[] { title, next, "章节详情", "视频", "任务点已完成", "播放", "播放视频", "暂停" });
+        var controls = ReadVideo(window, new[] { title, next, "章节详情", "视频", "任务点已完成", "任务点未完成", "播放", "播放视频", "暂停" });
         bool located = controls.Any(c => c.Name == "章节详情") &&
             controls.Count(c => c.Role == ListItem && c.Name == "视频") == 1 &&
             controls.Count(c => c.Role == ListItem && c.Name == title) == 1;
         var buttons = controls.Where(c => c.Role == Button && (c.Action == "按" || c.Action == "Press")).ToArray();
+        var markers = controls.Where(c => c.Name == "任务点已完成" || c.Name == "任务点未完成").ToArray();
+        if (located && markers.Length > 1) throw new InvalidOperationException("检测到多个任务点，请用整课模式核对。");
         return new VideoPage(located,
-            located && controls.Any(c => c.Name == "任务点已完成"),
+            located && markers.Length == 1 && markers[0].Name == "任务点已完成",
             located && buttons.Count(c => c.Name == "暂停") == 1,
             buttons.Where(c => c.Name == "播放" || c.Name == "播放视频").ToArray(),
             controls.Where(c => c.Role == Group && next.Length != 0 && c.Name == next &&

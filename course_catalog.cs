@@ -128,7 +128,9 @@ internal sealed class CourseCatalog
                 if (roots.Any(i => i != root && i >= parent && i < scopeEnd)) break;
                 var markers = card.GetRange(parent, scopeEnd - parent)
                     .Where(c => c.Role == StudyMsaa.ListItem && (c.Name == "任务点已完成" || c.Name == "任务点未完成")).ToList();
-                if (markers.Count > 0) { if (markers.Count == 1) marker = markers[0].Name; break; }
+                if (markers.Count > 1)
+                    throw new InvalidOperationException("同一播放器存在多个任务点标记，请刷新页面后核对。");
+                if (markers.Count == 1) { marker = markers[0].Name; break; }
             }
             bool ended = marker == "任务点已完成" || (marker == null && Ended(player));
             if (!ended && PendingPlayer < 0) PendingPlayer = p;

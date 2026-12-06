@@ -27,17 +27,19 @@ function verifiedCount(value) {
 }
 
 function usageRow(event, { publicHoliday = false } = {}) {
-  const { message, usage = {}, turn, step } = event.data;
-  const model = message.source?.model ?? null;
-  const tier = plannedTier(event.time, publicHoliday);
+  const { message, turn, step } = event.data ?? {};
+  const usage = event.data?.usage ?? {};
+  const model = message?.source?.model ?? null;
+  const validTime = Number.isFinite(event.time) && Number.isFinite(beijingTime(event.time).getTime());
+  const tier = validTime ? plannedTier(event.time, publicHoliday) : null;
   const uncachedInputTokens = verifiedCount(usage.inputTokens);
   const cachedInputTokens = verifiedCount(usage.cacheReadTokens);
   const outputTokens = verifiedCount(usage.outputTokens);
   const cacheWriteTokens = verifiedCount(usage.cacheWriteTokens);
   const rate = RATES[tier];
-  const canPrice = model === "deepseek-flash"
+  const canPrice = validTime && model === "deepseek-flash"
     && [uncachedInputTokens, cachedInputTokens, outputTokens].every((count) => count !== null)
-    && (cacheWriteTokens === 0 || cacheWriteTokens === null);
+    && (cacheWriteTokens === 0 || usage.cacheWriteTokens == null);
   const cost = canPrice
     ? (uncachedInputTokens * rate.uncached
       + cachedInputTokens * rate.cached
@@ -46,7 +48,7 @@ function usageRow(event, { publicHoliday = false } = {}) {
     eventSeq: event.seq,
     turn,
     step,
-    at: beijingTime(event.time).toISOString().replace("Z", "+08:00"),
+    at: validTime ? beijingTime(event.time).toISOString().replace("Z", "+08:00") : null,
     model,
     tier,
     uncachedInputTokens,
@@ -79,17 +81,13 @@ function readSession(home, sessionId) {
   return data.trimEnd().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
-function recordSession({ home, sessionId, course, chapter, purpose, publicHoliday = false }) {
-  const events = readSession(home, sessionId).filter((event) =>
-    event.type === "assistant/message" && event.data?.usage != null && Number.isFinite(event.time));
+function summarizeSession(log, { sessionId, course, chapter, purpose, publicHoliday = false }) {
+  const events = log.filter((event) => event.type === "assistant/message");
   if (events.length === 0) throw new Error("会话日志暂未记录模型用量");
   const rows = events.map((event) => ({
     course, chapter, purpose, sessionId, ...usageRow(event, { publicHoliday }),
   }));
-  const logs = path.join(__dirname, "logs");
-  fs.mkdirSync(logs, { recursive: true });
-  const file = path.join(logs, `model-cost-${sessionId}.json`);
-  const report = {
+  return {
     course,
     chapter,
     sessionId,
@@ -98,8 +96,16 @@ function recordSession({ home, sessionId, course, chapter, purpose, publicHolida
     pricedCny: Number(rows.reduce((sum, row) => sum + (row.estimatedCny ?? 0), 0).toFixed(10)),
     rows,
   };
+}
+
+function recordSession(options) {
+  const { home, sessionId } = options;
+  const report = summarizeSession(readSession(home, sessionId), options);
+  const logs = path.join(__dirname, "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const file = path.join(logs, `model-cost-${sessionId}.json`);
   fs.writeFileSync(file, JSON.stringify(report, null, 2) + "\n");
   return { file, ...report };
 }
 
-module.exports = { usageRow, parseHeadlessResult, recordSession };
+module.exports = { usageRow, parseHeadlessResult, summarizeSession, recordSession };

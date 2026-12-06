@@ -1,16 +1,22 @@
-﻿param([switch]$DisableStartup, [ValidateSet('read','choose','submit')][string]$Quiz, [string]$Question, [string]$Choices)
+﻿param([switch]$DisableStartup, [switch]$EnableStartup, [switch]$Preview, [switch]$BuildOnly,
+    [ValidateSet('read','choose','submit')][string]$Quiz, [string]$Question, [string]$Choices)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 $project = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 $installRoot = Join-Path $env:LOCALAPPDATA 'cxtudy-auto\desktop'
-$startupFolder = [Environment]::GetFolderPath('Startup')
-if (-not $startupFolder) { throw '找不到当前用户的 Windows 启动文件夹。' }
-$shortcutPath = Join-Path $startupFolder 'cxtudy-auto 桌面面板.lnk'
-$shell = New-Object -ComObject WScript.Shell
+$options = @($EnableStartup, $DisableStartup, $Preview, $BuildOnly, $Quiz) | Where-Object { $_ }
+if (@($options).Count -gt 1) { throw '启动参数不能组合使用。' }
+if ($BuildOnly) { $installRoot = Join-Path $project 'build' }
+if ($EnableStartup -or $DisableStartup) {
+    $startupFolder = [Environment]::GetFolderPath('Startup')
+    if (-not $startupFolder) { throw '找不到当前用户的 Windows 启动文件夹。' }
+    $shortcutPath = Join-Path $startupFolder 'cxtudy-auto 桌面面板.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+}
 
-if (Test-Path -LiteralPath $shortcutPath) {
+if (($EnableStartup -or $DisableStartup) -and (Test-Path -LiteralPath $shortcutPath)) {
     $installedTarget = $shell.CreateShortcut($shortcutPath).TargetPath
     if (-not $installedTarget -or -not $installedTarget.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw '启动文件夹里已有同名快捷方式，且目标不属于本项目。'
@@ -25,8 +31,8 @@ if ($DisableStartup) {
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw '需要 64 位 Windows 的 .NET Framework 4.x 编译器。' }
 
-# The two executables in a build directory always come from the same sources.
-$sources = @('course_msaa.cs', 'course_catalog.cs', 'course_msaa_runner.cs', 'course_desktop.cs', 'lab_course.cs', 'lab_desktop.cs', 'lab_quiz.cs', 'lab_quiz_cli.cs') |
+# Include the embedded mascot in the build cache key.
+$sources = @('course_msaa.cs', 'course_catalog.cs', 'course_msaa_runner.cs', 'course_desktop.cs', 'lab_course.cs', 'lab_desktop.cs', 'lab_quiz.cs', 'lab_quiz_cli.cs', 'naiwa_window.cs', 'assets\naiwa.png') |
     ForEach-Object { Join-Path $project $_ }
 $hash = [Security.Cryptography.SHA256]::Create()
 try {
@@ -50,23 +56,32 @@ try {
         $null = New-Item -Path $build -ItemType Directory -Force
         & $compiler /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:$runner" $sources[0] $sources[1] $sources[2]
         if ($LASTEXITCODE -ne 0) { throw '视频续播器编译失败。' }
-        & $compiler /nologo /target:winexe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$panel" $sources[0] $sources[1] $sources[3] $sources[4] $sources[5] $sources[6]
+        & $compiler /nologo /target:winexe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/resource:$($sources[9]),naiwa.png" "/out:$panel" $sources[0] $sources[1] $sources[3] $sources[4] $sources[5] $sources[6] $sources[8]
         if ($LASTEXITCODE -ne 0) { throw '桌面面板编译失败。' }
         & $compiler /nologo /target:exe /utf8output /codepage:65001 /reference:Accessibility.dll /reference:System.Web.Extensions.dll "/out:$quizTool" $sources[0] $sources[4] $sources[6] $sources[7]
         if ($LASTEXITCODE -ne 0) { throw '视频习题工具编译失败。' }
     }
 
+    if ($BuildOnly) { Write-Output $build; exit 0 }
+    if ($Preview) {
+        Start-Process -FilePath $panel -ArgumentList '--preview' -WorkingDirectory $project -WindowStyle Normal
+        exit 0
+    }
     if ($Quiz) {
         if ($Quiz -eq 'read') { & $quizTool read } else { & $quizTool $Quiz $Question $Choices }
         exit $LASTEXITCODE
     }
 
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $panel
-    $shortcut.Arguments = '"' + $project + '"'
-    $shortcut.WorkingDirectory = $project
-    $shortcut.Description = '在学习通客户端或 Edge 实验室课程页显示 cxtudy-auto 桌面面板'
-    $shortcut.Save()
+    $projectArg = '"' + $project + '"'
+    if ($EnableStartup) {
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $panel
+        $shortcut.Arguments = $projectArg
+        $shortcut.WorkingDirectory = $project
+        $shortcut.Description = '在学习通客户端或 Edge 实验室课程页显示奶娃助手'
+        $shortcut.Save()
+        Write-Host '已开启登录时启动。'
+    }
 
     [Threading.Mutex]$instance = $null
     $running = [Threading.Mutex]::TryOpenExisting('Local\CxstudyDesktopPanel', [ref]$instance)
@@ -74,8 +89,8 @@ try {
     if ($running) {
         Write-Host '面板已在运行。更新版本可从托盘退出面板后重新运行此脚本。'
     } else {
-        Start-Process -FilePath $panel -ArgumentList $shortcut.Arguments -WorkingDirectory $project -WindowStyle Hidden
-        Write-Host '已启动桌面面板并设为登录时启动。切到学习通客户端或 Edge 实验室课程详情页即可看到面板。'
+        Start-Process -FilePath $panel -ArgumentList $projectArg -WorkingDirectory $project -WindowStyle Hidden
+        Write-Host '已启动奶娃助手。切到学习通客户端或 Edge 实验室课程详情页即可看到面板。'
     }
 } finally {
     if ($locked) { $setupLock.ReleaseMutex() }

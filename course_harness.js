@@ -64,8 +64,9 @@ function request({ course, chapter, questions, material = "" }) {
   }
   validateQuestions(questions);
   const profile = process.env.USERPROFILE;
-  const home = path.join(profile, ".dsh-community");
-  const bin = path.join(profile, "dsh-core", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
+  const home = process.env.DSH_HOME || path.join(profile, ".dsh-community");
+  const bin = process.env.CXTUDY_DSH_BIN || path.join(profile, "dsh-core", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
+  if (!fs.existsSync(bin)) throw new Error("未找到 DeepSeek Harness，请检查 CXTUDY_DSH_BIN 路径");
   const scratch = path.join(__dirname, ".tmp");
   fs.mkdirSync(scratch, { recursive: true });
   const noProxy = [process.env.NO_PROXY, "api.deepseek.com"].filter(Boolean).join(",");

@@ -28,28 +28,23 @@ internal sealed class StudyDesktop : ApplicationContext
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
-    private sealed class CompanionWindow : Form
-    {
-        protected override bool ShowWithoutActivation { get { return true; } }
-    }
-
     private sealed class CourseView
     {
         internal string Identity;
         internal string Chapter;
         internal string Notice;
+        internal string Clock, State;
         internal string[] Lessons = new string[0];
     }
 
     private readonly string project;
     private readonly string runnerPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "course_msaa.exe");
-    private readonly CompanionWindow window = new CompanionWindow();
+    private readonly NaiwaWindow window = new NaiwaWindow(350);
     private readonly LabDesktop lab;
-    private readonly Label chapter = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly Label status = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
-    private readonly Button start = new Button { AutoSize = true, Text = "从当前章续播", Enabled = false };
-    private readonly Button stop = new Button { AutoSize = true, Text = "停止续播", Enabled = false };
-    private readonly Button directory = new Button { AutoSize = true, Text = "课程目录", Enabled = false };
+    private readonly Button start = new SoftButton { Text = "从当前章续播", BackColor = NaiwaWindow.Yellow, Enabled = false };
+    private readonly Button stop = new SoftButton { Text = "停止续播", BackColor = NaiwaWindow.Green, ForeColor = Color.White, Enabled = false };
+    private readonly Button directory = new SoftButton { Text = "课程目录", Enabled = false };
     private readonly ListBox lessons = new ListBox { Dock = DockStyle.Fill, Visible = false, HorizontalScrollbar = true };
     private readonly NotifyIcon tray;
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 350 };
@@ -69,9 +64,16 @@ internal sealed class StudyDesktop : ApplicationContext
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--preview") {
+            SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var sample = new LabDesktop(".", true)) Application.Run(sample);
+            return;
+        }
         if (args.Length != 1 || !Directory.Exists(args[0]))
         {
-            MessageBox.Show("找不到 cxtudy-auto 项目目录，请从项目文件夹安装桌面面板。", "奶蛙桌面助手");
+            MessageBox.Show("找不到 cxtudy-auto 项目目录，请从项目文件夹安装桌面面板。", "奶娃助手");
             return;
         }
 
@@ -90,35 +92,16 @@ internal sealed class StudyDesktop : ApplicationContext
     {
         this.project = project;
         lab = new LabDesktop(project);
-        window.Text = "奶蛙桌面助手 · cxtudy-auto";
-        window.Font = new Font("Microsoft YaHei UI", 10F);
-        window.FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        window.StartPosition = FormStartPosition.Manual;
-        window.ClientSize = new Size(450, 185);
-        window.ShowInTaskbar = false;
-        window.TopMost = true;
-        window.BackColor = Color.White;
+        window.Text = "奶娃助手 · 学习通";
         window.FormClosing += DismissWindow;
-
-        var actions = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        var web = new Button { AutoSize = true, Text = "打开奶蛙网页" };
-        foreach (Button button in new[] { start, stop, directory, web }) button.Dock = DockStyle.Fill;
-        actions.Controls.Add(start, 0, 0);
-        actions.Controls.Add(stop, 1, 0);
-        actions.Controls.Add(directory, 0, 1);
-        actions.Controls.Add(web, 1, 1);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 4 };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(chapter, 0, 0);
-        layout.Controls.Add(status, 0, 1);
-        layout.Controls.Add(actions, 0, 2);
-        layout.Controls.Add(lessons, 0, 3);
-        window.Controls.Add(layout);
+        var web = new SoftButton { Text = "打开学习通网页" };
+        window.Add(status, 17, 204, 345, 44);
+        window.Add(directory, 14, 253, 171, 34);
+        window.Add(web, 194, 253, 172, 34);
+        window.Add(start, 14, 297, 219, 39);
+        window.Add(stop, 242, 297, 124, 39);
+        window.Add(lessons, 17, 347, 346, 152);
+        window.ConnectQuick(delegate { if (runner != null) StopPlayback(); else if (start.Enabled) StartPlayback(); });
 
         start.Click += delegate { StartPlayback(); };
         stop.Click += delegate { StopPlayback(); };
@@ -127,13 +110,13 @@ internal sealed class StudyDesktop : ApplicationContext
         {
             showDirectory = !showDirectory;
             lessons.Visible = showDirectory;
-            window.ClientSize = new Size(window.ClientSize.Width, showDirectory ? 380 : 185);
+            window.SetHeight(showDirectory ? 510 : 350);
             directory.Text = showDirectory ? "收起目录" : "课程目录";
         };
 
         tray = new NotifyIcon
         {
-            Text = "奶蛙桌面助手 · cxtudy-auto",
+            Text = "奶娃助手 · cxtudy-auto",
             Icon = SystemIcons.Application,
             ContextMenuStrip = new ContextMenuStrip(),
             Visible = true
@@ -141,6 +124,8 @@ internal sealed class StudyDesktop : ApplicationContext
         tray.ContextMenuStrip.Items.Add("显示桌面面板", null, delegate
         {
             dismissed = false;
+            window.SetView(NaiwaWindow.View.Full);
+            lab.RestorePanel();
             if (target != IntPtr.Zero) SetForegroundWindow(target);
         });
         tray.ContextMenuStrip.Items.Add("在 Edge 打开实验室课程", null, delegate {
@@ -214,21 +199,24 @@ internal sealed class StudyDesktop : ApplicationContext
         if (dismissed) return;
 
         var area = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
-        window.Location = PanelLocation(area, Screen.FromRectangle(area).WorkingArea, window.Size);
+        window.Follow(area);
         if (!window.Visible) window.Show();
         bool otherRunner = runner == null && IsPlaybackRunning();
         if (reading != null && reading.IsCompleted)
         {
             ShowCourse(reading.Result);
             reading = null;
-            nextSnapshot = clock.Elapsed + TimeSpan.FromSeconds(runner != null || otherRunner ? 12 : 4);
+            nextSnapshot = clock.Elapsed + TimeSpan.FromSeconds(runner != null || otherRunner ? 5 : 3);
         }
         if (reading == null && clock.Elapsed >= nextSnapshot) reading = ReadCourse(target);
 
         start.Enabled = course != null && course.Identity != null && runner == null && !otherRunner;
         stop.Enabled = runner != null;
+        window.SetQuick(runner != null ? "停止" : "续播", runner != null || start.Enabled);
         status.Text = runner != null ? runnerMessage ?? "正在启动桌面续播…" :
             otherRunner ? "已有续播任务在运行。" : message ?? (course == null ? "正在读取当前课程…" : course.Notice);
+        window.Summary("学习通客户端", course == null ? null : course.Chapter,
+            course == null ? "正在读取" : course.State ?? "等待课程", course == null ? null : course.Clock, status.Text);
     }
 
     private static Task<CourseView> ReadCourse(IntPtr window)
@@ -245,6 +233,15 @@ internal sealed class StudyDesktop : ApplicationContext
                 var current = page.Lessons[page.GetStartIndex(true)];
                 view.Chapter = current.Number + "  " + current.Title;
                 view.Identity = page.PageIdentity;
+                view.State = page.HasVideoQuestion ? "等待作答" : "章节已就绪";
+                if (page.Players.Count > 0) {
+                    var player = page.Players[Math.Max(0, page.PendingPlayer)];
+                    var elapsed = CourseCatalog.Position(player);
+                    var total = CourseCatalog.Duration(player);
+                    if (elapsed != null && total != null) view.Clock = elapsed + " / " + total;
+                    if (!page.HasVideoQuestion) view.State = page.PendingPlayer < 0 ? "本页视频已结束" :
+                        player.Any(c => c.Role == StudyMsaa.Button && c.Name == "暂停") ? "播放中" : "等待播放";
+                }
                 view.Notice = "共 " + view.Lessons.Length + " 节 · 当前页 " + page.Players.Count + " 个播放器";
                 if (page.RequiresForeground) view.Notice += " · 需前台观看";
             }
@@ -265,7 +262,7 @@ internal sealed class StudyDesktop : ApplicationContext
         }
         if (course == null || course.Identity != current.Identity) message = null;
         course = current;
-        chapter.Text = current.Chapter ?? "请在学习通打开章节详情";
+        if (!showDirectory) directory.Text = current.Lessons.Length == 0 ? "课程目录" : "课程目录  ·  " + current.Lessons.Length + " 节";
         directory.Enabled = current.Lessons.Length != 0;
     }
 

@@ -15,7 +15,62 @@ internal static class DesktopPanelTest
     [STAThread]
     private static void Main()
     {
+        using (var demo = new LabDesktop(".", true)) {
+            demo.Location = new Point(-20000, -20000);
+            demo.Opacity = 0;
+            demo.Show();
+            var buttons = demo.Controls.OfType<System.Windows.Forms.Panel>().SelectMany(p => p.Controls.OfType<System.Windows.Forms.Button>()).ToList();
+            Require(!buttons.Single(b => b.Text == "开始 AI 答题").Enabled, "preview never starts a model");
+            var toggle = buttons.Single(b => b.Visible && b.Text == "暂停");
+            toggle.PerformClick();
+            Require(toggle.Text == "播放", "preview pauses without a browser");
+            buttons.Single(b => b.Text == "下一节").PerformClick();
+            Require(!buttons.Single(b => b.Text == "下一节").Enabled, "preview reaches end of catalog");
+            demo.Close();
+            Require(demo.IsDisposed, "preview exits on close");
+        }
         using (var lab = new LabDesktop(".")) {
+            Require(lab.Controls.Find("compact", true).Length == 1, "mini player must be reachable");
+            Require(NaiwaWindow.Fraction("12:30 / 18:24") > .67 && NaiwaWindow.Fraction("12:30 / 18:24") < .69, "media fraction");
+            Require(NaiwaWindow.Fraction("1:00:00 / 2:00:00") == .5, "hour clock");
+            foreach (var bad in new[] { null, "0:00 / 0:00", "9:00", "1:66 / 3:40", "9:00 / 1:00" })
+                Require(NaiwaWindow.Fraction(bad) < 0, "invalid progress must be absent");
+            var expanded = lab.Size;
+            lab.SetView(NaiwaWindow.View.Mini);
+            Require(lab.Height < expanded.Height / 2, "mini is compact");
+            lab.SetView(NaiwaWindow.View.Pet);
+            Require(lab.Width < expanded.Width, "pet fits beside course");
+            lab.SetView(NaiwaWindow.View.Full);
+            Require(lab.Size == expanded, "restore full window");
+            var sample = new LabCourse { Id = "12/34", Title = "劳动的价值", Time = "12:30 / 18:24",
+                Playback = "播放中", Chapters = new[] { "(4.3) 劳动的意义", "(4.4) 劳动的价值", "(4.5) 劳动精神" } };
+            Require(sample.Adjacent(-1) == sample.Chapters[0] && sample.Adjacent(1) == sample.Chapters[2], "navigate relative to current chapter");
+            var reordered = new LabCourse { Id = sample.Id, Title = sample.Title, Chapters = sample.Chapters.Reverse().ToArray() };
+            Require(!reordered.CanSelect(sample, sample.Chapters[0]), "do not follow an outdated directory");
+            Require(sample.CanSelect(sample, sample.Chapters[2]), "allow a unique target in an unchanged directory");
+            lab.ShowPage(sample);
+            lab.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+            lab.Location = new Point(-20000, -20000);
+            lab.Opacity = 0;
+            lab.Show();
+            foreach (NaiwaWindow.View mode in Enum.GetValues(typeof(NaiwaWindow.View))) {
+                lab.SetView(mode);
+                lab.PerformLayout();
+                using (var image = new Bitmap(lab.Width, lab.Height)) {
+                    lab.DrawToBitmap(image, lab.ClientRectangle);
+                    var output = Environment.GetEnvironmentVariable("CXTUDY_PREVIEW_DIR");
+                    if (!String.IsNullOrEmpty(output)) {
+                        if (mode == NaiwaWindow.View.Pet) image.MakeTransparent(lab.TransparencyKey);
+                        image.Save(Path.Combine(output, mode + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    Require(image.GetPixel(0, 0) != image.GetPixel(image.Width / 3, image.Height / 2) ||
+                        mode != NaiwaWindow.View.Pet, "mascot visible");
+                }
+            }
+            lab.SetView(NaiwaWindow.View.Full);
+            lab.Hide();
+            sample.Chapters[2] = "(4.5) 劳动的价值";
+            Require(sample.Adjacent(1) == null, "ambiguous chapter blocks navigation");
             var modes = lab.Controls.Find("quizMode", true).SingleOrDefault() as System.Windows.Forms.ComboBox;
             Require(modes != null && modes.Items.Count == 3 && modes.Text == "自动勾选，手动提交",
                 "offer three quiz modes and default to manual submission");
@@ -101,6 +156,12 @@ internal static class DesktopPanelTest
                 "stop marking after confirmation so user edits survive");
             if (mode == QuizMode.Direct) Require(actions.SequenceEqual(new[] { LabCourse.Action.Answer, LabCourse.Action.Answer }),
                 "do not repeat submission while the dialog stays open");
+            if (mode == QuizMode.Direct) {
+                monitor.Tick(new LabCourse(), solve, apply);
+                monitor.Tick(first, solve, apply);
+                Require(calls == 1 && actions.Count == 2, "a disappearing dialog must not resubmit or incur another charge");
+                Require(monitor.Status.Contains("未确认"), "a click is not a receipt");
+            }
             monitor.Tick(next, solve, apply);
             Require(calls == 2, "process the next question in the same mode");
             monitor.Stop();

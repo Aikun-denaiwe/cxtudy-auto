@@ -123,7 +123,6 @@ QUIZ_OPTION_Y0_PX = 560       # 第 1 题 A 选项 y
 QUIZ_OPTION_DY_PX = 56        # 选项行间距
 QUIZ_QUESTION_COUNT = 1       # 同屏显示几题（默认 1）
 QUIZ_QUESTION_DY_PX = 0       # 多题时每题之间的 y 偏移
-QUIZ_AUTO_OPTIONS = [0, 1, 2, 3]  # 无答案时的“全选”策略：A/B/C/D 全点
 
 # 通用交互
 MOVE_DURATION = 0.3           # 点击前移动到位耗时
@@ -136,8 +135,8 @@ DEBUG_DIR = ROOT / "debug"
 LOG_DIR = ROOT / "logs"
 QUIZ_DB = ROOT / "quizzes.json"
 
-# 关闭鼠标移到屏幕角落的中断（见 README 风险提示）
-pyautogui.FAILSAFE = False
+# 鼠标移到屏幕角落即可中止坐标操作。
+pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.05
 
 try:
@@ -434,17 +433,26 @@ def load_answers() -> dict[str, Any]:
     return data
 
 
+def has_receipt(text: str) -> bool:
+    lines = {"".join(line.split()).strip("。！!") for line in text.splitlines()}
+    return bool(lines & {"已完成", "提交成功", "测验已完成", "测验提交成功", "已提交"})
+
+
 def normalize_answer(value: Any) -> Optional[list[int]]:
     """把 quizzes.json 里的一条答案统一成选项下标列表。"""
-    if isinstance(value, list) and value and all(isinstance(v, int) for v in value):
-        return [int(v) for v in value]
     if isinstance(value, dict):
-        options = value.get("options")
-        if isinstance(options, list) and options and all(isinstance(v, int) for v in options):
-            return [int(v) for v in options]
-        tf = value.get("tf")
-        if tf is not None:
-            return [0] if str(tf).strip() in ("对", "true", "True", "1", "T", "t") else [1]
+        if "tf" in value and "options" not in value:
+            tf = str(value["tf"]).strip().lower()
+            if tf in ("对", "true", "1", "t"):
+                return [0]
+            if tf in ("错", "false", "0", "f"):
+                return [1]
+        if "tf" in value:
+            return None
+        value = value.get("options")
+    if (isinstance(value, list) and value and all(type(v) is int and 0 <= v <= 3 for v in value)
+            and len(set(value)) == len(value)):
+        return value
     return None
 
 
@@ -667,17 +675,6 @@ class Automation:
         self.save_debug("quiz_load_timeout")
         raise AutomationError("等待章节测验加载超时（30 秒）：请检查 Tab 坐标和网络。")
 
-    def auto_options(self) -> list[int]:
-        if self.ocr.available:
-            text = self.ocr.text(self.grab(REGIONS_PX["quiz_question"]))
-            if "判断" in text:
-                self.log("识别为判断题，默认选“对”（第一项）")
-                return [0]
-            if "多选" in text:
-                self.log("识别为多选题，按全选处理")
-                return list(QUIZ_AUTO_OPTIONS)
-        return list(QUIZ_AUTO_OPTIONS)
-
     def click_options(self, options: Iterable[int]) -> None:
         options = list(options)
         self.log(f"开始点击选项：{options}（共 {QUIZ_QUESTION_COUNT} 题）")
@@ -697,10 +694,10 @@ class Automation:
         self.log("模式 manual：请在“学习通”窗口里手动完成测验（可查资料/翻书）。", logging.WARNING)
         print("\a", end="", flush=True)
         try:
-            input("完成后回到本终端按回车，脚本继续提交 >>> ")
-        except EOFError:
-            self.log("没有可交互的终端，等待 60 秒后继续…", logging.WARNING)
-            time.sleep(60)
+            if input("确认已选好答案后按回车提交，输入其他内容取消 >>> ") != "":
+                raise AutomationError("用户取消提交。")
+        except EOFError as error:
+            raise AutomationError("终端已断开，未提交测验。") from error
         self.ensure_foreground()
 
     def answer_quiz(self, section_key: str, section_index: int) -> None:
@@ -710,7 +707,7 @@ class Automation:
 
         entry: Any = None
         used_key = ""
-        for key in (section_key, f"section_{section_index}", "default"):
+        for key in (section_key, f"section_{section_index}"):
             if key and key in self.answers:
                 entry = self.answers[key]
                 used_key = key
@@ -718,10 +715,8 @@ class Automation:
 
         options = normalize_answer(entry)
         if options is None:
-            self.log("quizzes.json 里没有本章答案，按“全选模式”（模式 a）处理", logging.WARNING)
-            options = self.auto_options()
-        else:
-            self.log(f"使用 quizzes.json 的答案：{used_key} → {options}")
+            raise AutomationError("未找到有效的本章答案，请手动作答。")
+        self.log(f"使用 quizzes.json 的答案：{used_key} → {options}")
         self.click_options(options)
 
     def submit_quiz(self) -> None:
@@ -742,22 +737,23 @@ class Automation:
                 "点击“提交”后没有检测到确认弹窗：请校准提交/确认按钮坐标，"
                 "或手动提交后重新运行。"
             )
-        self.log("检测到确认弹窗，点击弹窗里的“提交”")
+        dialog = self.ocr.text(after) if self.ocr.available else ""
+        if not re.search(r"确[认定].{0,8}提交", "".join(dialog.split())):
+            raise AutomationError("未核实确认弹窗，请手动检查，不再点击。")
+        self.log("已核实确认弹窗，点击提交")
         self.click_point("confirm_submit", "弹窗 确认提交")
 
     def wait_quiz_finished(self) -> None:
         self.log("步骤：等待测验提交结果")
         deadline = time.time() + QUIZ_FINISH_TIMEOUT_SECONDS
-        base = self.grab(REGIONS_PX["quiz_content"])
         while time.time() < deadline:
             time.sleep(2.0)
             img = self.grab(REGIONS_PX["quiz_content"])
             text = self.ocr.text(img)
-            if "已完成" in text:
-                self.log("页面出现“已完成”")
-                return
-            if diff_ratio(base, img) > 0.02:
-                self.log("页面已发生变化，按提交成功处理")
+            if "提交失败" in text or "提交错误" in text:
+                raise AutomationError("页面显示提交失败，请手动核对。")
+            if has_receipt(text):
+                self.log("已读到页面提交回执")
                 return
         self.save_debug("quiz_finish_timeout")
         raise AutomationError(
@@ -772,10 +768,12 @@ class Automation:
 
         if self.ocr.available:
             text = self.ocr.text(self.grab(REGIONS_PX["quiz_content"]))
-            if "已完成" in text:
+            if has_receipt(text):
                 self.log("本章测验已经显示“已完成”，跳过")
                 return
 
+        if not self.ocr.available:
+            raise AutomationError("缺少 OCR，无法核实提交结果，请在网页手动完成测验。")
         self.answer_quiz(section_key, section_index)
         self.submit_quiz()
         self.wait_quiz_finished()
@@ -867,7 +865,7 @@ class Automation:
         print("  2) 不在章节页 → 按目录橙色数字选未完成章节")
         print("  3) 点视频中央播放，每 5 秒检测“任务点已完成”（绿色像素）")
         print("  4) 点“2 章节测验”，等待加载（≤30 秒）")
-        print(f"  5) 答题：quizzes.json 有答案用答案，否则全选模式；--answer-mode manual 则暂停等你作答")
+        print("  5) 默认手动确认。自动模式缺少本章答案时停止。")
         print("  6) 点“提交”→ 弹窗“提交”")
         print("  7) 等“已完成”→ 点“下一节”→ 回到步骤 2")
         print("=" * 88)
@@ -915,8 +913,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--answer-mode",
         choices=["auto", "manual"],
-        default="auto",
-        help="auto=按 quizzes.json 或全选策略作答；manual=暂停等人工作答（默认 auto）",
+        default="manual",
+        help="manual=等待人工确认（默认），auto=仅使用本章配置的有效答案",
     )
     parser.add_argument("--verbose", action="store_true", help="输出更详细的日志")
     return parser

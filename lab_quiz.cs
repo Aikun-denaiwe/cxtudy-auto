@@ -82,6 +82,7 @@ internal sealed class LabQuizMonitor
     internal volatile bool Finished;
     private readonly CancellationTokenSource stop = new CancellationTokenSource();
     private readonly QuizMode mode;
+    private readonly List<LabQuestion> clicked = new List<LabQuestion>();
     private LabCourse pending;
     private int[] selected;
     private bool waitingForUser, submitted;
@@ -130,7 +131,7 @@ internal sealed class LabQuizMonitor
     {
         stop.Token.ThrowIfCancellationRequested();
         if (pending != null && (!page.Quiz || !pending.Question.Same(page.Question))) {
-            Status = submitted ? "上一题已点击提交，结果请看网页" : "正在监视本节视频习题";
+            Status = submitted ? "已点击提交，结果未确认，请看网页" : "正在监视本节视频习题";
             pending = null;
             selected = null;
             waitingForUser = submitted = false;
@@ -139,6 +140,10 @@ internal sealed class LabQuizMonitor
         if (!page.Quiz) return;
         if (page.Question == null) throw new InvalidOperationException("无法完整读取题干或选项，请查看网页。");
         if (pending == null) {
+            if (clicked.Any(q => q.Same(page.Question))) {
+                Status = "本题已点击提交，结果未确认，请核对网页";
+                return;
+            }
             pending = page;
             Status = "DeepSeek 正在回答：" + page.Question.Text;
             selected = solve(page);
@@ -165,7 +170,10 @@ internal sealed class LabQuizMonitor
         if (result == null) throw new InvalidOperationException("课程页已关闭。");
         submitted = result.Submitted;
         waitingForUser = result.AnswerMatched;
-        if (submitted) attempts = 0;
+        if (submitted) {
+            clicked.Add(pending.Question);
+            attempts = 0;
+        }
         Status = submitted ? "已点击提交 " + letters + "，等待网页反馈" :
             waitingForUser ? "已勾选 " + letters + "，可修改后在网页提交" : "正在核对选项 " + letters;
     }

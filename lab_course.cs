@@ -14,6 +14,22 @@ internal sealed class LabCourse
     internal string[] Chapters = new string[0];
     internal enum Action { Read, Play, Pause, Select, Answer, Mark, Submit }
 
+    internal string Adjacent(int delta)
+    {
+        if (String.IsNullOrWhiteSpace(Title) || (delta != -1 && delta != 1)) return null;
+        var matches = Chapters.Select((name, i) => new { name, i })
+            .Where(c => Regex.Replace(c.name, @"^[（(][^()（）]+[)）]\s*", "") == Title).ToArray();
+        if (matches.Length != 1) return null;
+        int target = matches[0].i + delta;
+        return target < 0 || target >= Chapters.Length ? null : Chapters[target];
+    }
+
+    internal bool CanSelect(LabCourse expected, string selection)
+    {
+        return BlockReason(expected) == null && Chapters.SequenceEqual(expected.Chapters) &&
+            Chapters.Count(name => name == selection) == 1;
+    }
+
     internal static string Identity(string url)
     {
         Uri uri;
@@ -103,6 +119,8 @@ internal sealed class LabCourse
             }
             string blocked = page.BlockReason(expected);
             if (blocked != null) throw new InvalidOperationException(blocked);
+            if (action == Action.Select && !page.CanSelect(expected, selection))
+                throw new InvalidOperationException("目录已更新，请重新选择章节。");
             var matches = action == Action.Select ? chapters.Where(c => c.Name == selection).ToArray()
                 : buttons.Where(c => action == Action.Play ? IsPlay(c) : IsPause(c)).ToArray();
             if (matches.Length != 1 || !StudyMsaa.IsLabEdge(window) || Identity(document.Value) != id ||
